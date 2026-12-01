@@ -23,16 +23,31 @@ const schema = z.object({
   // jobs with a dev worker ('pingflow').
   QUEUE_PREFIX: z.string().default('pingflow'),
 
+  PG_POOL_MAX: z.coerce.number().int().positive().default(10),
+
+  // Priority lanes: 'critical' / 'default' / 'bulk' get separate queues (and
+  // workers) at every stage. 'false' = one shared FIFO queue per stage, which
+  // exists so the benchmark can show the difference.
+  PRIORITY_LANES: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // Concurrent jobs per queue per worker process.
+  WORKER_CONCURRENCY: z.coerce.number().int().positive().default(5),
+
   // Retries: attempt 1 + up to 4 retries, then the dead-letter queue.
-  EMAIL_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(5),
+  DELIVERY_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(5),
   RETRY_BASE_DELAY_MS: z.coerce.number().int().positive().default(1000),
   RETRY_MAX_DELAY_MS: z.coerce.number().int().positive().default(60000),
   // A provider call taking longer than this counts as failed (and is retried).
-  EMAIL_SEND_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+  PROVIDER_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
 
-  // Mock email provider starting mode: normal | fail | flaky | slow.
-  // Can be changed at runtime through the admin endpoint.
-  MOCK_EMAIL_MODE: z.enum(['normal', 'fail', 'flaky', 'slow']).default('normal'),
+  // Mock providers' starting mode: normal | fail | flaky | slow.
+  // Each channel can be changed at runtime through the admin endpoint.
+  MOCK_PROVIDER_MODE: z.enum(['normal', 'fail', 'flaky', 'slow']).default('normal'),
+  // Simulated network time of the SMS / push mocks.
+  MOCK_SMS_LATENCY_MS: z.coerce.number().int().min(0).default(50),
+  MOCK_PUSH_LATENCY_MS: z.coerce.number().int().min(0).default(30),
   // Enables /admin/* routes when set. Never enabled in production.
   ADMIN_TOKEN: z.string().min(16).optional(),
 });

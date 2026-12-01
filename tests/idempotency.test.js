@@ -19,8 +19,7 @@ describe('Idempotency-Key', () => {
     const { rows } = await pool.query(
       `SELECT n.id,
               (SELECT count(*)::int FROM outbox o
-                 JOIN deliveries d ON d.id::text = o.payload->>'jobId'
-                WHERE d.notification_id = n.id) AS outbox_rows
+                WHERE o.payload->>'jobId' = n.id::text) AS outbox_rows
          FROM notifications n
         WHERE n.tenant_id = $1 AND n.idempotency_key = $2`,
       [tenantId, key],

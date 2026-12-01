@@ -28,11 +28,8 @@ npm run migrate
 # 5. Start the API (restarts on file changes)
 npm run dev
 
-# 6. In a second terminal, start the outbox relay
-npm run dev:relay
-
-# 7. In a third terminal, start the email worker
-npm run dev:worker
+# 6. In a second terminal: relay + router + delivery workers
+npm run dev:workers
 ```
 
 Check it's up: http://localhost:3000/health
@@ -41,11 +38,13 @@ Check it's up: http://localhost:3000/health
 
 | Script | What it does |
 |---|---|
-| `npm run dev` | Start the API with auto-restart |
-| `npm start` | Start the API |
-| `npm run relay` / `npm run dev:relay` | Start the outbox relay (publishes outbox rows to BullMQ) |
-| `npm run worker` / `npm run dev:worker` | Start the email worker (dev: auto-restart) |
-| `npm run repro` | Reproduce duplicate / lost-notification scenarios and show the fixes |
+| `npm run dev` / `npm start` | Start the API (dev: auto-restart) |
+| `npm run dev:workers` / `npm run workers` | Relay, router and delivery workers in one process (local dev) |
+| `npm run relay` | Outbox relay only (publishes outbox rows to BullMQ) |
+| `npm run router` | Router only (preferences, quiet hours, one job per channel) |
+| `npm run worker` | Delivery workers only (email, SMS, push) |
+| `npm run repro` | Duplicate / lost-notification / relay-crash scenarios |
+| `npm run bench:priority` | OTP latency behind 5,000 bulk SMS, without vs with priority lanes |
 | `npm run migrate` | Apply pending SQL migrations |
 | `npm run create-tenant -- "Name"` | Create a tenant and print its API key (once) |
 | `npm test` | Run tests (uses a separate `pingflow_test` database) |
@@ -66,9 +65,12 @@ is stored. `/health` is public.
 | Service | URL |
 |---|---|
 | API | http://localhost:3000 |
-| MailHog UI | http://localhost:8025 |
+| MailHog UI (email) | http://localhost:8025 |
 | Postgres | localhost:5433 (user/pass/db: `pingflow`) |
 | Redis | localhost:6379 |
+
+Sent SMS and push messages (mocks) are kept in Redis:
+`docker compose exec redis redis-cli LRANGE pingflow:mock:sent:sms 0 9`
 
 ## API
 
@@ -76,10 +78,24 @@ is stored. `/health` is public.
 |---|---|---|---|
 | GET | `/health` | none | Postgres + Redis status (200 or 503) |
 | GET | `/v1/me` | API key | The tenant that owns the key |
-| POST | `/v1/templates` | API key | Create a template (`{{var}}` is HTML-escaped; `{{{ }}}` is rejected) |
+| POST | `/v1/templates` | API key | Create a template per channel (`{{var}}` is HTML-escaped in email; `{{{ }}}` is rejected) |
 | GET | `/v1/templates` | API key | List your templates |
+| PUT | `/v1/users/:id/preferences` | API key | Replace a user's timezone, quiet hours and per channel + category opt-outs |
+| GET | `/v1/users/:id/preferences` | API key | Read them |
 | POST | `/v1/notifications` | API key + `Idempotency-Key` | Queue a notification, returns `202` + id. A retry with the same key returns the original response (`Idempotent-Replayed: true`) |
-| GET | `/v1/notifications/:id` | API key | Status and per-channel deliveries |
+| GET | `/v1/notifications/:id` | API key | Status and per-channel deliveries (`sent`, `skipped` + reason, `notBefore` when held by quiet hours) |
+
+`POST /v1/notifications` body:
+
+| Field | Default | Notes |
+|---|---|---|
+| `user.id` | required | Your own user id |
+| `user.email` / `user.phone` / `user.pushToken` | | Needed for the channels you use; saved for next time. Phone in E.164 (`+91...`) |
+| `channels` | `["email"]` | Any of `email`, `sms`, `push` |
+| `template`, `data` | required / `{}` | One template per channel with the same name |
+| `category` | `transactional` | Matched against the user's preferences |
+| `priority` | `normal` | `critical` (OTP, security: own lane, ignores quiet hours), `high`, `normal`, `bulk` (marketing) |
+| `scheduledAt` | now | ISO time, up to 30 days ahead |
 
 Errors always look like `{ "error": "code", "message": "...", "details": [...] }`.
 
@@ -89,46 +105,55 @@ Errors always look like `{ "error": "code", "message": "...", "details": [...] }
 $h = @{ "X-API-Key" = "pf_..." }
 
 Invoke-RestMethod -Method Post http://localhost:3000/v1/templates -Headers $h -ContentType "application/json" `
-  -Body '{"name":"order_confirmed","subject":"Order {{orderId}}","body":"<p>Hi {{name}}, order {{orderId}} is on its way.</p>"}'
+  -Body '{"name":"otp","channel":"sms","body":"Your code is {{code}}"}'
 
-$h["Idempotency-Key"] = "order-QB-1"
+Invoke-RestMethod -Method Put http://localhost:3000/v1/users/cust_1/preferences -Headers $h -ContentType "application/json" `
+  -Body '{"timezone":"Asia/Kolkata","quietHours":{"start":"22:00","end":"08:00"},"channels":[{"channel":"sms","category":"marketing","enabled":false}]}'
+
+$h["Idempotency-Key"] = "otp-cust_1-1"
 Invoke-RestMethod -Method Post http://localhost:3000/v1/notifications -Headers $h -ContentType "application/json" `
-  -Body '{"user":{"id":"cust_1","email":"asha@example.com"},"template":"order_confirmed","data":{"name":"Asha","orderId":"QB-1"}}'
+  -Body '{"user":{"id":"cust_1","phone":"+919876543210"},"channels":["sms"],"template":"otp","data":{"code":"482913"},"category":"otp","priority":"critical"}'
 ```
 
 ### Admin: mock provider chaos switch (dev only)
 
-Enabled when `ADMIN_TOKEN` is set; never in production.
+Enabled when `ADMIN_TOKEN` is set; never in production. One switch per channel.
 
 ```powershell
 $adm = @{ "X-Admin-Token" = "dev-admin-token-change-me" }
-Invoke-RestMethod -Method Put http://localhost:3000/admin/mock-provider/email -Headers $adm -ContentType "application/json" -Body '{"mode":"flaky","failRate":0.5}'
-Invoke-RestMethod -Method Delete http://localhost:3000/admin/mock-provider/email -Headers $adm   # back to normal
+Invoke-RestMethod -Method Put http://localhost:3000/admin/mock-provider/sms -Headers $adm -ContentType "application/json" -Body '{"mode":"flaky","failRate":0.5}'
+Invoke-RestMethod -Method Delete http://localhost:3000/admin/mock-provider/sms -Headers $adm   # back to normal
 ```
 
-Modes: `normal`, `fail` (100%), `flaky` (`failRate`), `slow` (`delayMs`, hits the send timeout).
+Modes: `normal`, `fail` (100%), `flaky` (`failRate`), `slow` (`delayMs`, hits the provider timeout).
 
 ## Architecture (so far)
 
 ```
-client ──POST + Idempotency-Key──▶ API
-                                    │  Redis: replay / in-progress check
+client ──POST + Idempotency-Key──▶ API ── Redis: replay / in-progress check
                                     │
                     ONE transaction ▼
-           Postgres: notification + delivery + outbox row
+             Postgres: notification + outbox row (with priority)
                                     │
-                    outbox relay (FOR UPDATE SKIP LOCKED, at-least-once)
+           outbox relay: ORDER BY priority, id  (FOR UPDATE SKIP LOCKED)
+                                    │  scheduledAt -> BullMQ delayed job
                                     ▼
-                     Redis: BullMQ "email" queue (jobId = deliveryId)
+             route-critical │ route-default │ route-bulk          (Redis)
                                     │
-                    email worker (idempotent, timeout per send)
-                       │                 │
-               success │                 │ failure
-                       ▼                 ▼
-          mock provider → MailHog    retry with exponential backoff + jitter
-          delivery: sent             ... after 5 attempts: delivery failed
-                                         + job in "email-dlq"
+           router: preferences (skip opted-out channels),
+                   quiet hours (hold non-critical), one delivery per channel
+                                    ▼
+     email-{lane} │ sms-{lane} │ push-{lane}   (separate workers per lane)
+                                    │
+     delivery worker: idempotent, timeout per send, retries with
+     exponential backoff + jitter, after 5 attempts -> "dead-letter" queue
+                                    ▼
+             mock providers: email -> MailHog, SMS / push -> Redis list
 ```
+
+Priority applies at every hop. A critical OTP is published by the relay
+before older bulk rows, routed by its own router workers, and sent by its own
+SMS workers, so a marketing backlog can't hold it up.
 
 ## Load test results
 

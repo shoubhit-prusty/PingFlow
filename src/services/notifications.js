@@ -1,22 +1,24 @@
 import { withTransaction } from '../db/pool.js';
 import {
-  upsertUser,
   insertNotification,
-  insertDelivery,
   findNotification,
   findNotificationByIdempotencyKey,
 } from '../db/notifications.js';
+import { upsertUser, findUser } from '../db/users.js';
 import { insertOutboxMessage } from '../db/outbox.js';
 import { findTemplate } from '../db/templates.js';
 import { renderTemplate } from './templates.js';
 import { withIdempotency, hashRequest, assertSameRequest } from './idempotency.js';
-import { EMAIL_QUEUE } from '../queue/queues.js';
+import { ROUTE_STAGE, PRIORITY_RANK, laneFor, queueName } from '../queue/queues.js';
 import { HttpError } from '../utils/errors.js';
 import { maybeCrash } from '../utils/faults.js';
 
 // What POST /v1/notifications answers. A new notification is always
 // 'pending', so a replay can rebuild the exact original response from the id.
 const acceptedResponse = (id) => ({ id, status: 'pending' });
+
+// Where each channel's address lives.
+const CONTACT_FIELD = { email: 'email', sms: 'phone', push: 'pushToken' };
 
 export async function createNotification(tenantId, input, idempotencyKey) {
   const requestHash = hashRequest(input);
@@ -25,49 +27,86 @@ export async function createNotification(tenantId, input, idempotencyKey) {
   );
 }
 
-async function createOnce(tenantId, input, idempotencyKey, requestHash) {
-  // 1. Fail fast on problems the client can fix, before writing anything.
-  const template = await findTemplate(tenantId, input.template, 'email');
-  if (!template) {
-    throw new HttpError(422, 'template_not_found', `No email template named "${input.template}"`);
-  }
-  renderTemplate(template, input.data); // throws 422 if a variable is missing
+// Fail fast on problems the client can fix, before writing anything:
+// every requested channel needs a template, its variables, and an address.
+async function validateChannels(tenantId, input) {
+  const stored = await findUser(tenantId, input.user.id);
+  const contact = {
+    email: input.user.email ?? stored?.email,
+    phone: input.user.phone ?? stored?.phone,
+    pushToken: input.user.pushToken ?? stored?.push_token,
+  };
 
-  // 2. Save user + notification + delivery + outbox message atomically.
-  let saved;
+  for (const channel of input.channels) {
+    if (!contact[CONTACT_FIELD[channel]]) {
+      throw new HttpError(
+        422,
+        'missing_contact',
+        `Channel "${channel}" needs user.${CONTACT_FIELD[channel]}`,
+      );
+    }
+    const template = await findTemplate(tenantId, input.template, channel);
+    if (!template) {
+      throw new HttpError(
+        422,
+        'template_not_found',
+        `No ${channel} template named "${input.template}"`,
+      );
+    }
+    renderTemplate(template, input.data); // throws 422 if a variable is missing
+  }
+}
+
+async function createOnce(tenantId, input, idempotencyKey, requestHash) {
+  await validateChannels(tenantId, input);
+
+  // Save user + notification + outbox message atomically.
+  // Deliveries are NOT created here any more: the router creates them at
+  // send time, after checking preferences and quiet hours.
+  let notification;
   try {
-    saved = await withTransaction(async (client) => {
-      const userId = await upsertUser(client, tenantId, {
+    notification = await withTransaction(async (client) => {
+      const user = await upsertUser(client, tenantId, {
         externalId: input.user.id,
         email: input.user.email,
+        phone: input.user.phone,
+        pushToken: input.user.pushToken,
       });
-      const notification = await insertNotification(client, {
+      const created = await insertNotification(client, {
         tenantId,
-        userId,
+        userId: user.id,
         category: input.category,
         priority: input.priority,
+        channels: input.channels,
         idempotencyKey,
         requestHash,
         templateName: input.template,
         data: input.data,
+        scheduledAt: input.scheduledAt,
       });
-      const deliveryId = await insertDelivery(client, notification.id, 'email');
 
-      // Transactional outbox: the "please publish this job" message is saved
-      // in the SAME transaction as the notification. The relay publishes it.
-      await insertOutboxMessage(client, {
-        queue: EMAIL_QUEUE,
-        jobName: 'send-email',
-        jobId: deliveryId,
-        data: { deliveryId },
-      });
-      return notification;
+      // Transactional outbox: "route this notification", in the SAME
+      // transaction. The priority decides how soon the relay publishes it
+      // and which lane of the route queue it lands in.
+      await insertOutboxMessage(
+        client,
+        {
+          queue: queueName(ROUTE_STAGE, laneFor(input.priority)),
+          jobName: 'route',
+          jobId: created.id,
+          data: { notificationId: created.id },
+          // The relay turns this into a BullMQ delay: routing (and so the
+          // preference check) happens at send time, not request time.
+          scheduledAt: input.scheduledAt ?? null,
+        },
+        PRIORITY_RANK[input.priority],
+      );
+      return created;
     });
   } catch (err) {
     // 23505 = unique_violation on (tenant_id, idempotency_key).
-    // Another request with this key already committed (Redis didn't know:
-    // expired, evicted, down, or a true race). The database is the source of
-    // truth: return the existing notification instead of an error.
+    // Another request with this key already committed (Redis didn't know).
+    // The database is the source of truth: return the existing notification.
     if (err.code === '23505' && err.constraint === 'notifications_tenant_idempotency_key') {
       const existing = await findNotificationByIdempotencyKey(tenantId, idempotencyKey);
       assertSameRequest(existing.request_hash, requestHash);
@@ -76,12 +115,11 @@ async function createOnce(tenantId, input, idempotencyKey, requestHash) {
     throw err;
   }
 
-  // No Redis write here any more. Once the transaction above has committed,
-  // the outbox row guarantees the job gets published, even if this process
-  // dies on the very next line (which is what this fault point simulates).
+  // Once the transaction has committed, the outbox row guarantees the job is
+  // published, even if this process dies right here (this fault point).
   maybeCrash('after_db_commit');
 
-  return { response: acceptedResponse(saved.id), replayed: false };
+  return { response: acceptedResponse(notification.id), replayed: false };
 }
 
 export async function getNotification(tenantId, id) {
@@ -93,8 +131,10 @@ export async function getNotification(tenantId, id) {
     status: n.status,
     category: n.category,
     priority: n.priority,
+    channels: n.channels,
     template: n.template_name,
     userId: n.user_external_id,
+    scheduledAt: n.scheduled_at,
     createdAt: n.created_at,
     deliveries: n.deliveries,
   };

@@ -26,8 +26,11 @@ export default defineConfig({
       RETRY_MAX_DELAY_MS: '200',
       // Must stay above a real (cold) SMTP send to MailHog, or normal sends
       // time out. 300ms was too tight: the first send of a run took longer.
-      EMAIL_SEND_TIMEOUT_MS: '1500',
-      MOCK_EMAIL_MODE: 'normal',
+      PROVIDER_TIMEOUT_MS: '1500',
+      MOCK_PROVIDER_MODE: 'normal',
+      MOCK_SMS_LATENCY_MS: '5',
+      MOCK_PUSH_LATENCY_MS: '5',
+      PRIORITY_LANES: 'true',
       ADMIN_TOKEN: 'test-admin-token-123456',
     },
     globalSetup: './tests/globalSetup.js',

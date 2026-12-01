@@ -5,9 +5,10 @@ import { createTenant } from '../src/services/tenants.js';
 import { deleteTenant } from '../src/db/tenants.js';
 import { pool } from '../src/db/pool.js';
 import { redis } from '../src/cache/redis.js';
-import { emailQueue, emailDeadLetterQueue } from '../src/queue/queues.js';
+import { closeQueues, obliterateAllQueues } from '../src/queue/queues.js';
 import { closeMailer } from '../src/services/mailer.js';
-import { resetMockMode } from '../src/services/providers/mockEmail.js';
+import { resetAllMockModes } from '../src/services/providers/index.js';
+import { routeNotification } from '../src/workers/processRoute.js';
 
 const MAILHOG_API = 'http://localhost:8025/api/v2';
 
@@ -29,14 +30,25 @@ export async function setupTestApp() {
       return { tenant, apiKey };
     },
 
-    // A tenant with an 'order_confirmed' email template, ready to send.
+    // A tenant with an 'order_confirmed' template for email, SMS and push.
     async newTenantWithTemplate(name = 'Test Tenant') {
       const created = await t.newTenant(name);
-      await t.http().post('/v1/templates').set('X-API-Key', created.apiKey).send({
-        name: 'order_confirmed',
-        subject: 'Order {{orderId}} confirmed',
-        body: '<p>Hi {{name}}, order {{orderId}} is on its way.</p>',
-      });
+      const templates = [
+        {
+          channel: 'email',
+          subject: 'Order {{orderId}} confirmed',
+          body: '<p>Hi {{name}}, order {{orderId}} is on its way.</p>',
+        },
+        { channel: 'sms', body: 'Hi {{name}}, order {{orderId}} is on its way.' },
+        { channel: 'push', subject: 'Order {{orderId}}', body: 'On its way, {{name}}!' },
+      ];
+      for (const tpl of templates) {
+        await t
+          .http()
+          .post('/v1/templates')
+          .set('X-API-Key', created.apiKey)
+          .send({ name: 'order_confirmed', ...tpl });
+      }
       return created;
     },
 
@@ -50,24 +62,33 @@ export async function setupTestApp() {
         .send(body);
     },
 
-    async deliveryIdOf(apiKey, notificationId) {
-      const res = await t.http().get(`/v1/notifications/${notificationId}`).set('X-API-Key', apiKey);
-      return res.body.deliveries[0].id;
+    getNotification(apiKey, id) {
+      return t
+        .http()
+        .get(`/v1/notifications/${id}`)
+        .set('X-API-Key', apiKey)
+        .then((r) => r.body);
+    },
+
+    // Run the router for a notification (what the route worker does) and
+    // return its deliveries keyed by channel.
+    async route(apiKey, notificationId) {
+      await routeNotification(notificationId);
+      const n = await t.getNotification(apiKey, notificationId);
+      return Object.fromEntries(n.deliveries.map((d) => [d.channel, d]));
     },
 
     async close() {
       for (const id of tenantIds) await deleteTenant(id);
       // Outbox rows have no foreign key, so they outlive deleted tenants.
       await pool.query(
-        `DELETE FROM outbox o
-          WHERE NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.id::text = o.payload->>'jobId')`,
+        `DELETE FROM outbox o WHERE NOT EXISTS
+           (SELECT 1 FROM notifications n WHERE n.id::text = o.payload->>'jobId')`,
       );
-      await resetMockMode();
+      await resetAllMockModes();
       // Test queues live under their own prefix, so wiping them is safe.
-      await emailQueue.obliterate({ force: true });
-      await emailDeadLetterQueue.obliterate({ force: true });
-      await emailQueue.close();
-      await emailDeadLetterQueue.close();
+      await obliterateAllQueues();
+      await closeQueues();
       await app.close();
       await pool.end();
       await redis.quit();
@@ -77,8 +98,9 @@ export async function setupTestApp() {
   return t;
 }
 
-// A unique recipient per test, so MailHog searches only find that test's mail.
+// A unique recipient per test, so searches only find that test's messages.
 export const uniqueEmail = (label = 'user') => `${label}-${randomUUID()}@example.com`;
+export const uniquePhone = () => `+9198${Math.floor(10_000_000 + Math.random() * 89_999_999)}`;
 
 export async function mailhogMessagesTo(address) {
   const res = await fetch(`${MAILHOG_API}/search?kind=to&query=${encodeURIComponent(address)}`);

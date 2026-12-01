@@ -85,8 +85,8 @@ README.md
 | 2 | Database schema (tenants, users, templates, preferences, notifications, deliveries, inbox, outbox) and tenant API-key auth | Done |
 | 3 | Templates API with Handlebars + HTML escaping, basic send flow (`POST /v1/notifications` → BullMQ `email` queue → email worker → MailHog), `GET /v1/notifications/:id` | Done |
 | 4 | Reliability: repro script, idempotency keys (DB unique + Redis), transactional outbox + relay (`FOR UPDATE SKIP LOCKED`), retries with backoff + jitter, DLQ, idempotent worker, mock provider with chaos modes | Done |
-| 5 | Priority queues (OTP before marketing), SMS and push channels with mock providers, circuit breaker and provider failover | Not started |
-| 6 | User preferences and quiet hours | Not started |
+| 5 | Routing: preferences + quiet hours API, router worker, priority lanes (critical/default/bulk) at every stage, scheduled notifications (BullMQ delayed jobs), SMS and push mock providers, priority benchmark | Done |
+| 6 | Circuit breaker and provider failover | Not started |
 | 7 | Real-time in-app delivery: WebSocket + Redis Pub/Sub across 2 instances | Not started |
 | 8 | Observability: prom-client metrics, `/metrics`, structured logs, test suite pass | Not started |
 | 9 | k6 load tests, measured results, final README | Not started |

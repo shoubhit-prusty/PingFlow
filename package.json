@@ -10,13 +10,15 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "worker": "node src/workers/emailWorker.js",
-    "dev:worker": "node --watch src/workers/emailWorker.js",
+    "workers": "node src/workers/all.js",
+    "dev:workers": "node --watch src/workers/all.js",
     "relay": "node src/workers/relay.js",
-    "dev:relay": "node --watch src/workers/relay.js",
+    "router": "node src/workers/router.js",
+    "worker": "node src/workers/deliveryWorker.js",
     "migrate": "node src/db/migrate.js",
     "create-tenant": "node scripts/create-tenant.js",
     "repro": "node scripts/repro-reliability.js",
+    "bench:priority": "node scripts/bench-priority.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },

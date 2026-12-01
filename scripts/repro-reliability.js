@@ -1,7 +1,11 @@
-// Reproduces the two reliability problems:
+// Reproduces the reliability scenarios from Part 4 against the current code:
 //   1. Duplicates: the same request sent twice (a client retry).
-//   2. Lost notification: the process crashes between the DB commit and the
+//   2. Lost notification: the API crashes between the DB commit and the
 //      queue publish.
+//   3. The outbox relay crashes after publishing, before marking published.
+//
+// Before the Part 4 fixes, 1 produced duplicates and 2 lost the notification
+// (see PROBLEMS.md). Now all three should print OK.
 //
 // Usage: npm run repro
 // Uses a temporary tenant and its own queue prefix, and cleans up afterwards,
@@ -11,7 +15,7 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// Isolated queue namespace for this script (and the child it spawns).
+// Isolated queue namespace for this script (and the children it spawns).
 process.env.QUEUE_PREFIX = 'pingflow-repro';
 process.env.LOG_LEVEL = 'silent';
 
@@ -21,10 +25,14 @@ const { deleteTenant } = await import('../src/db/tenants.js');
 const { insertTemplate } = await import('../src/db/templates.js');
 const { pool } = await import('../src/db/pool.js');
 const { redis } = await import('../src/cache/redis.js');
-const { emailQueue } = await import('../src/queue/queues.js');
+const { getQueue, queueName, laneFor, ROUTE_STAGE, closeQueues, obliterateAllQueues } =
+  await import('../src/queue/queues.js');
+const { relayOnce } = await import('../src/workers/outboxRelay.js');
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const line = () => console.log('-'.repeat(70));
+// Notifications here are 'normal' priority, so they're routed via this queue.
+const routeQueue = getQueue(queueName(ROUTE_STAGE, laneFor('normal')));
 
 const { tenant, apiKey } = await createTenant('Reliability Repro');
 await insertTemplate(tenant.id, {
@@ -55,16 +63,13 @@ function runChild(file, crashPoint) {
   });
 }
 
-async function countFor(externalUserId) {
+async function notificationsFor(externalUserId) {
   const { rows } = await pool.query(
-    `SELECT count(DISTINCT n.id)::int AS notifications, count(d.id)::int AS deliveries
-       FROM notifications n
-       JOIN users u ON u.id = n.user_id
-       LEFT JOIN deliveries d ON d.notification_id = n.id
+    `SELECT n.id, n.status FROM notifications n JOIN users u ON u.id = n.user_id
       WHERE n.tenant_id = $1 AND u.external_id = $2`,
     [tenant.id, externalUserId],
   );
-  return rows[0];
+  return rows;
 }
 
 try {
@@ -83,9 +88,9 @@ try {
     const r = await post(order);
     console.log(`    attempt ${attempt}: HTTP ${r.status} ${JSON.stringify(r.body)}`);
   }
-  const noKey = await countFor('dup_user');
-  console.log(`    => notifications in DB: ${noKey.notifications}, emails queued: ${noKey.deliveries}`);
-  console.log(noKey.notifications > 1 ? '    => DUPLICATE: the user gets the same email twice' : '    => OK: no duplicate');
+  const noKey = await notificationsFor('dup_user');
+  console.log(`    => notifications in DB: ${noKey.length}`);
+  console.log(noKey.length > 1 ? '    => DUPLICATE' : '    => OK: no duplicate (the key is required)');
 
   console.log('\n1b. Client retries WITH the same Idempotency-Key');
   const keyed = { ...order, user: { id: 'dup_user_keyed', email: 'dup2@example.com' } };
@@ -93,100 +98,70 @@ try {
   const second = await post(keyed, 'order-123');
   console.log(`    attempt 1: HTTP ${first.status} ${JSON.stringify(first.body)}`);
   console.log(`    attempt 2: HTTP ${second.status} ${JSON.stringify(second.body)}`);
-  if (second.status === first.status && second.body.id === first.body.id) {
-    console.log('    => OK: the retry got the ORIGINAL result back');
-  } else {
-    console.log("    => PROBLEM: the retry didn't get the original result, so the client");
-    console.log("       can't tell whether the first request worked or what its id was");
-  }
+  console.log(
+    second.body.id === first.body.id
+      ? '    => OK: the retry got the ORIGINAL result back'
+      : '    => PROBLEM: the retry did not get the original result',
+  );
 
   // ---------------------------------------------------------------- 2
   line();
-  console.log('SCENARIO 2: crash between the DB commit and the queue publish');
+  console.log('SCENARIO 2: the API crashes between the DB commit and the queue publish');
   line();
   const exitCode = await runChild('crash-child.js', 'after_db_commit');
   console.log(`    child process exited with code ${exitCode}`);
 
-  // If an outbox relay exists, give it a chance to run, exactly like the
-  // always-on relay process would in production.
-  let relayRan = false;
-  try {
-    const { relayOnce } = await import('../src/workers/outboxRelay.js');
-    const published = await relayOnce();
-    relayRan = true;
-    console.log(`    outbox relay ran: published ${published} message(s)`);
-  } catch (err) {
-    if (err.code !== 'ERR_MODULE_NOT_FOUND') throw err;
-    console.log('    (no outbox relay exists yet)');
-  }
+  // The always-on relay process would do this on its own.
+  const published = await relayOnce();
+  console.log(`    outbox relay ran: published ${published} message(s)`);
 
-  const { rows } = await pool.query(
-    `SELECT n.id, n.status AS notification_status, d.id AS delivery_id, d.status AS delivery_status
-       FROM notifications n
-       JOIN users u ON u.id = n.user_id
-       JOIN deliveries d ON d.notification_id = n.id
-      WHERE n.tenant_id = $1 AND u.external_id = 'crash_user'`,
-    [tenant.id],
-  );
-  if (rows.length === 0) {
+  const [crashed] = await notificationsFor('crash_user');
+  if (!crashed) {
     console.log('    => nothing was saved (crash happened before commit): client can safely retry');
   } else {
-    const row = rows[0];
-    const job = await emailQueue.getJob(row.delivery_id);
-    console.log(`    notification in DB: yes (status=${row.notification_status}, delivery=${row.delivery_status})`);
-    console.log(`    job in queue:       ${job ? 'yes' : 'NO'}`);
-    if (job) {
-      console.log('    => OK: the notification will be sent');
-    } else {
-      console.log('    => LOST: saved as "queued" forever, no job exists, no worker will');
-      console.log('       ever send it, and nothing reports an error');
-    }
+    const job = await routeQueue.getJob(crashed.id);
+    console.log(`    notification in DB: yes (status=${crashed.status})`);
+    console.log(`    route job in queue: ${job ? 'yes' : 'NO'}`);
+    console.log(job ? '    => OK: it will be routed and sent' : '    => LOST');
   }
-  if (!relayRan) console.log('');
 
   // ---------------------------------------------------------------- 3
-  if (relayRan) {
-    const { relayOnce } = await import('../src/workers/outboxRelay.js');
-    line();
-    console.log('SCENARIO 3: the RELAY crashes after publishing, before marking published');
-    line();
-    const created = await post(
-      { user: { id: 'relay_user', email: 'relay@example.com' }, template: 'repro', data: { name: 'R' } },
-      'relay-demo-1',
-    );
-    console.log(`    notification created: HTTP ${created.status}`);
+  line();
+  console.log('SCENARIO 3: the RELAY crashes after publishing, before marking published');
+  line();
+  const created = await post(
+    { user: { id: 'relay_user', email: 'relay@example.com' }, template: 'repro', data: { name: 'R' } },
+    'relay-demo-1',
+  );
+  console.log(`    notification created: HTTP ${created.status}`);
 
-    const code = await runChild('relay-crash-child.js', 'relay_after_publish');
-    console.log(`    relay child exited with code ${code}`);
+  const code = await runChild('relay-crash-child.js', 'relay_after_publish');
+  console.log(`    relay child exited with code ${code}`);
 
-    const { rows } = await pool.query(
-      `SELECT d.id AS delivery_id, o.published_at
-         FROM notifications n
-         JOIN users u ON u.id = n.user_id
-         JOIN deliveries d ON d.notification_id = n.id
-         JOIN outbox o ON o.payload->>'jobId' = d.id::text
-        WHERE n.tenant_id = $1 AND u.external_id = 'relay_user'`,
-      [tenant.id],
-    );
-    const deliveryId = rows[0].delivery_id;
-    console.log(`    outbox row published_at: ${rows[0].published_at ?? 'NULL (still unpublished)'}`);
-    console.log(`    job in queue: ${(await emailQueue.getJob(deliveryId)) ? 'yes' : 'no'}`);
+  const { rows } = await pool.query(`SELECT published_at FROM outbox WHERE payload->>'jobId' = $1`, [
+    created.body.id,
+  ]);
+  console.log(`    outbox row published_at: ${rows[0].published_at ?? 'NULL (still unpublished)'}`);
+  console.log(`    route job in queue: ${(await routeQueue.getJob(created.body.id)) ? 'yes' : 'no'}`);
 
-    const republished = await relayOnce();
-    console.log(`    relay restarted: published ${republished} message(s) AGAIN`);
-    const jobs = await emailQueue.getJobs(['waiting', 'delayed', 'active', 'completed', 'failed']);
-    const copies = jobs.filter((j) => j.data.deliveryId === deliveryId).length;
-    console.log(`    jobs in queue for this delivery: ${copies}`);
-    console.log(
-      copies === 1
-        ? '    => at-least-once publish, but jobId = deliveryId kept it to ONE job'
-        : '    => DUPLICATE jobs',
-    );
-  }
+  const republished = await relayOnce();
+  console.log(`    relay restarted: published ${republished} message(s) AGAIN`);
+  const jobs = await routeQueue.getJobs(['waiting', 'delayed', 'active', 'completed', 'failed']);
+  const copies = jobs.filter((j) => j.data.notificationId === created.body.id).length;
+  console.log(`    route jobs for this notification: ${copies}`);
+  console.log(
+    copies === 1
+      ? '    => at-least-once publish, but jobId = notificationId kept it to ONE job'
+      : '    => DUPLICATE jobs',
+  );
 } finally {
   await deleteTenant(tenant.id);
-  await emailQueue.obliterate({ force: true });
-  await emailQueue.close();
+  await pool.query(
+    `DELETE FROM outbox o WHERE NOT EXISTS
+       (SELECT 1 FROM notifications n WHERE n.id::text = o.payload->>'jobId')`,
+  );
+  await obliterateAllQueues();
+  await closeQueues();
   await app.close();
   await pool.end();
   await redis.quit();

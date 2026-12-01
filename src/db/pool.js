@@ -5,7 +5,7 @@ import { logger } from '../utils/logger.js';
 // One shared pool per process. Each query borrows a connection and returns it.
 export const pool = new pg.Pool({
   connectionString: config.DATABASE_URL,
-  max: 10,
+  max: config.PG_POOL_MAX,
   // Fail quickly if Postgres is unreachable instead of hanging a request.
   connectionTimeoutMillis: 2000,
   idleTimeoutMillis: 30000,

@@ -5,6 +5,7 @@ import { healthRoutes } from './api/health.js';
 import { meRoutes } from './api/me.js';
 import { templateRoutes } from './api/templates.js';
 import { notificationRoutes } from './api/notifications.js';
+import { userRoutes } from './api/users.js';
 import { adminRoutes } from './api/admin.js';
 import { authenticate } from './middleware/auth.js';
 import { config } from './utils/config.js';
@@ -38,6 +39,7 @@ export function buildApp() {
       v1.register(meRoutes);
       v1.register(templateRoutes);
       v1.register(notificationRoutes);
+      v1.register(userRoutes);
     },
     { prefix: '/v1' },
   );

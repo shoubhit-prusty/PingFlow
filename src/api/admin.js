@@ -2,7 +2,10 @@ import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../utils/config.js';
 import { parseOrThrow } from '../utils/errors.js';
-import { getMockMode, setMockMode, resetMockMode } from '../services/providers/mockEmail.js';
+import { getProvider } from '../services/providers/index.js';
+import { CHANNELS } from '../queue/queues.js';
+
+const paramsSchema = z.object({ channel: z.enum(CHANNELS) });
 
 const modeSchema = z.object({
   mode: z.enum(['normal', 'fail', 'flaky', 'slow']),
@@ -23,15 +26,19 @@ function tokenMatches(given) {
 export async function adminRoutes(app) {
   app.addHook('onRequest', async (request, reply) => {
     if (!tokenMatches(request.headers['x-admin-token'])) {
-      return reply.code(401).send({ error: 'unauthorized', message: 'Invalid or missing X-Admin-Token' });
+      return reply
+        .code(401)
+        .send({ error: 'unauthorized', message: 'Invalid or missing X-Admin-Token' });
     }
   });
 
-  app.get('/mock-provider/email', () => getMockMode());
+  const provider = (request) => getProvider(parseOrThrow(paramsSchema, request.params).channel);
 
-  app.put('/mock-provider/email', (request) =>
-    setMockMode(parseOrThrow(modeSchema, request.body ?? {})),
+  app.get('/mock-provider/:channel', (request) => provider(request).getMode());
+
+  app.put('/mock-provider/:channel', (request) =>
+    provider(request).setMode(parseOrThrow(modeSchema, request.body ?? {})),
   );
 
-  app.delete('/mock-provider/email', () => resetMockMode());
+  app.delete('/mock-provider/:channel', (request) => provider(request).resetMode());
 }
