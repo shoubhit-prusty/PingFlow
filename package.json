@@ -1,0 +1,39 @@
+{
+  "name": "pingflow",
+  "version": "0.1.0",
+  "description": "Notification service: email, SMS, push and in-app delivery with an outbox, priority queues and failover",
+  "type": "module",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "worker": "node src/workers/emailWorker.js",
+    "dev:worker": "node --watch src/workers/emailWorker.js",
+    "relay": "node src/workers/relay.js",
+    "dev:relay": "node --watch src/workers/relay.js",
+    "migrate": "node src/db/migrate.js",
+    "create-tenant": "node scripts/create-tenant.js",
+    "repro": "node scripts/repro-reliability.js",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "bullmq": "^6.7.10",
+    "fastify": "^5.12.8",
+    "handlebars": "^4.7.10",
+    "ioredis": "^6.1.0",
+    "nodemailer": "^10.6.2",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "pino-pretty": "^13.2.0",
+    "supertest": "^7.3.2",
+    "vitest": "^5.1.2"
+  }
+}

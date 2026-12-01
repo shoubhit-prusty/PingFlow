@@ -1,0 +1,46 @@
+# Local infrastructure for PingFlow.
+# Start:  docker compose up -d
+# Stop:   docker compose down        (add -v to also wipe the database)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pingflow
+      POSTGRES_PASSWORD: pingflow
+      POSTGRES_DB: pingflow
+    ports:
+      # Host port 5433, not 5432: a locally installed Postgres often already
+      # owns 5432 on Windows (see PROBLEMS.md).
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pingflow -d pingflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    # BullMQ needs keys to never be evicted, so no maxmemory eviction policy here.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    ports:
+      - "1025:1025" # SMTP (the app sends here)
+      - "8025:8025" # Web UI (open http://localhost:8025 to see emails)
+
+volumes:
+  pgdata:
+  redisdata:
