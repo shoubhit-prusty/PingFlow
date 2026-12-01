@@ -1,0 +1,134 @@
+# Production deployment on one server (see DEPLOY.md).
+#
+#   cp .env.production.example .env      # then fill in the secrets
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Only Caddy is reachable from the internet (ports 80 and 443). Postgres,
+# Redis, MailHog, the API and the workers talk on Docker's private network.
+
+name: pingflow-prod
+
+# Keep container logs from filling the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: postgres://pingflow:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/pingflow
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379
+  # Providers are mocks: email goes to the internal MailHog, not to real inboxes.
+  SMTP_HOST: mailhog
+  SMTP_PORT: "1025"
+  QUEUE_PREFIX: pingflow
+  LOG_FORMAT: json
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  REALTIME_TOKEN_SECRET: ${REALTIME_TOKEN_SECRET:?set REALTIME_TOKEN_SECRET in .env}
+  RATE_LIMIT_RPS: ${RATE_LIMIT_RPS:-20}
+  RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-40}
+  DEMO_PAGE: ${DEMO_PAGE:-true}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pingflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: pingflow
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pingflow -d pingflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Password-protected, data saved to disk (append-only file), and never
+    # evicts keys (BullMQ needs that).
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    logging: *logging
+
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    restart: unless-stopped
+    logging: *logging
+
+  # One-shot job: apply database migrations, then exit.
+  migrate:
+    build: .
+    command: ["node", "src/db/migrate.js"]
+    environment: *app-env
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+    logging: *logging
+
+  api:
+    build: .
+    restart: unless-stopped
+    environment: *app-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    # Docker sends SIGTERM, then waits this long before killing: our graceful
+    # shutdown (finish requests, close WebSockets) needs a few seconds.
+    stop_grace_period: 20s
+    logging: *logging
+
+  workers:
+    build: .
+    restart: unless-stopped
+    command: ["node", "src/workers/all.js"]
+    environment: *app-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    stop_grace_period: 30s # let in-flight deliveries finish
+    logging: *logging
+
+  # HTTPS front door. Gets and renews a free Let's Encrypt certificate for
+  # DOMAIN automatically, and proxies HTTP + WebSockets to the API.
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+    logging: *logging
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:

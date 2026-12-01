@@ -1,0 +1,20 @@
+# Caddy: HTTPS in front of the PingFlow API (docker-compose.prod.yml).
+# Caddy gets and renews the certificate for {$DOMAIN} by itself, redirects
+# http -> https, and passes WebSocket upgrades through automatically.
+
+{$DOMAIN} {
+	encode gzip
+
+	# Metrics reveal internals (queue sizes, error counts): never public.
+	# Prometheus would scrape the API from inside the Docker network instead.
+	@metrics path /metrics /metrics/*
+	respond @metrics "Not found" 404
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	reverse_proxy api:3000
+}

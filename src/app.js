@@ -97,11 +97,14 @@ export function buildApp() {
   // token (not the API key), checked during the HTTP upgrade.
   attachRealtime(app);
 
-  if (config.NODE_ENV !== 'production') {
-    // Chaos switch for the mock providers. Off unless ADMIN_TOKEN is set.
-    if (config.ADMIN_TOKEN) app.register(adminRoutes, { prefix: '/admin' });
+  // Chaos switch for the mock providers: dev only, and only with ADMIN_TOKEN.
+  if (config.NODE_ENV !== 'production' && config.ADMIN_TOKEN) {
+    app.register(adminRoutes, { prefix: '/admin' });
+  }
 
-    // Tiny page to try real-time notifications in a browser.
+  // Tiny page to try real-time notifications in a browser. Always in dev;
+  // in production only when DEMO_PAGE=true (a public demo deployment).
+  if (config.NODE_ENV !== 'production' || config.DEMO_PAGE) {
     app.get('/realtime-test', async (request, reply) =>
       reply.type('text/html; charset=utf-8').send(await readFile(TEST_PAGE, 'utf8')),
     );

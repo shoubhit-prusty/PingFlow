@@ -191,6 +191,18 @@ docker compose --profile cluster up -d --build     # 2 API instances behind ngin
 The cluster uses its own database (`pingflow_cluster`) and queue prefix, so it
 never mixes with `npm run dev`.
 
+## Deployment
+
+Production runs on one server with Docker Compose behind Caddy (automatic
+HTTPS, WebSockets, `/metrics` blocked from the internet); only ports 80 and 443
+are exposed. Step-by-step guide, operations, backups and troubleshooting:
+[DEPLOY.md](DEPLOY.md).
+
+```bash
+cp .env.production.example .env    # set DOMAIN and three secrets
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
 ## How to test
 
 | What | Command |

@@ -94,6 +94,13 @@ const schema = z.object({
   // balancer stops sending traffic first. 0 in dev; ~5000 behind a real LB.
   SHUTDOWN_DRAIN_MS: z.coerce.number().int().min(0).default(0),
 
+  // Serve the /realtime-test demo page even in production (a public demo
+  // deployment). The admin chaos switch stays off in production regardless.
+  DEMO_PAGE: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+
   // Enables /admin/* routes when set. Never enabled in production.
   ADMIN_TOKEN: z.string().min(16).optional(),
 });
