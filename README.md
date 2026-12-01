@@ -224,35 +224,65 @@ npm run results                                       # markdown tables of the l
 
 ## Measured results
 
-_Filled in from my own runs (`npm run results`). Machine: ________ (CPU, RAM, OS), Docker Desktop ____._
+Measured on 1 December 2026 with `.\load-tests\run.ps1 -Test all` (default
+settings) and `npm run results`. Single runs on one laptop: k6, the API,
+workers, Postgres, Redis and MailHog all share the same machine, so these show
+behaviour, not production capacity.
+
+**Machine:** Intel Core i5-13420H (12 logical cores), 16 GB RAM, Windows 11,
+Docker Desktop (Docker 29.10.1), Node.js 24. Logging at `warn` / `json`.
 
 ### Throughput: `POST /v1/notifications`
 
+30 s at a fixed arrival rate of 100 requests/s (open model).
+
 | Target | Rate requested | Achieved | Errors | p50 | p95 | p99 |
 |---|---|---|---|---|---|---|
-| 1 instance |  |  |  |  |  |  |
-| 2 instances + nginx |  |  |  |  |  |  |
+| 1 instance | 100/s | 100.0/s (3,001 requests) | 0.00% | 13.7 ms | 31.3 ms | 40.4 ms |
+| 2 instances + nginx | 100/s | 100.0/s (3,001 requests) | 0.00% | 9.3 ms | 26.8 ms | 44.4 ms |
+
+100/s did not saturate either setup (0 dropped iterations), so this is a
+latency measurement at 100/s, not a maximum throughput.
 
 ### WebSocket end-to-end latency
 
+20 connected users for 30 s, each sending itself one in-app notification per
+second. Latency = HTTP send -> outbox -> relay -> router -> worker -> inbox ->
+Redis Pub/Sub -> WebSocket, measured in the same k6 process (no clock skew).
+
 | Target | Users | Sent / received | p50 | p95 | p99 |
 |---|---|---|---|---|---|
-| 1 instance |  |  |  |  |  |
-| 2 instances + nginx |  |  |  |  |  |
+| 1 instance | 20 | 787 / 773 | 226.0 ms | 309.0 ms | 344.3 ms |
+| 2 instances + nginx | 20 | 793 / 775 | 183.0 ms | 283.3 ms | 320.0 ms |
+
+The difference between sent and received is notifications still in flight
+when each socket closed at the end of its session; they are in the inbox and
+would replay on reconnect. Most of the latency is the outbox relay's polling
+interval (200 ms when idle); LISTEN/NOTIFY would remove most of it.
 
 ### Provider failure mid-run
 
-| Target | API p95 before | API p95 after | Via primary | Via backup | Failed for good |
-|---|---|---|---|---|---|
-| 1 instance |  |  |  |  |  |
+20 email notifications/s for 60 s; the primary email provider switched to 100%
+failure at 20 s.
+
+| Target | API p95 before | API p95 after | Via primary | Via backup | Retries | Failed for good |
+|---|---|---|---|---|---|---|
+| 1 instance | 31.3 ms | 32.0 ms | 398 | 764 | 7 | 0 |
+| 2 instances + nginx | 21.1 ms | 23.9 ms | 400 | 765 | 6 | 0 |
+
+The circuit breaker opened in both runs. API latency was essentially
+unchanged because the API never calls providers, and no notification failed
+for good. (A few deliveries were still queued when the test ended.)
 
 ### Other measurements
 
+Single runs, from the scripts named (details in [PROBLEMS.md](PROBLEMS.md)).
+
 | Experiment | Without | With |
 |---|---|---|
-| OTP latency behind 5,000 bulk SMS (`bench:priority`) |  |  |
-| In-app push to a user on another instance (`demo:multi-instance`) |  |  |
-| Inbox page at depth ~450,000 (`bench:pagination`, OFFSET vs cursor) |  |  |
+| OTP latency behind 5,000 bulk SMS (`bench:priority`, shared queue vs priority lanes) | 36,857 ms | 183 ms |
+| In-app push to a user on another instance (`demo:multi-instance`, without vs with Redis Pub/Sub) | not delivered within 4,000 ms | 103 ms |
+| Inbox page at depth 449,980 of 450,000 (`bench:pagination`, OFFSET vs cursor) | 58.4 ms, 13,560 buffers | 0.064 ms, 4 buffers |
 
 ## API
 
