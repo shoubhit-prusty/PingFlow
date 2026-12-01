@@ -45,6 +45,8 @@ Check it's up: http://localhost:3000/health
 | `npm run worker` | Delivery workers only (email, SMS, push) |
 | `npm run repro` | Duplicate / lost-notification / relay-crash scenarios |
 | `npm run bench:priority` | OTP latency behind 5,000 bulk SMS, without vs with priority lanes |
+| `npm run demo:multi-instance` | Two API instances: in-app push lost without Redis Pub/Sub, delivered with it |
+| `npm run bench:pagination` | Seeds 500,000 inbox rows, compares OFFSET vs cursor with EXPLAIN ANALYZE (`-- --cleanup` removes them) |
 | `npm run migrate` | Apply pending SQL migrations |
 | `npm run create-tenant -- "Name"` | Create a tenant and print its API key (once) |
 | `npm test` | Run tests (uses a separate `pingflow_test` database) |
@@ -84,6 +86,26 @@ Sent SMS and push messages (mocks) are kept in Redis:
 | GET | `/v1/users/:id/preferences` | API key | Read them |
 | POST | `/v1/notifications` | API key + `Idempotency-Key` | Queue a notification, returns `202` + id. A retry with the same key returns the original response (`Idempotent-Replayed: true`) |
 | GET | `/v1/notifications/:id` | API key | Status and per-channel deliveries (`sent`, `skipped` + reason, `notBefore` when held by quiet hours) |
+| GET | `/v1/users/:id/inbox?limit=&cursor=&unread=` | API key | In-app inbox, newest first, cursor pagination (`nextCursor`), `unreadCount` |
+| PATCH | `/v1/users/:id/inbox/:itemId` | API key | `{ "read": true \| false }` |
+| POST | `/v1/users/:id/realtime-token` | API key | Short-lived token for the user's browser to open the WebSocket |
+| WS | `/v1/realtime?token=&lastSeenId=` | realtime token | Live in-app notifications; replays items newer than `lastSeenId` on (re)connect |
+
+### Real-time in-app notifications
+
+Try it in a browser: start the API and workers, then open
+http://localhost:3000/realtime-test, paste an API key, connect, and send an
+`in_app` notification (an `in_app` template must exist).
+
+- **Auth:** the tenant's backend requests a token (API key) and gives it to its
+  logged-in user. The API key never reaches the browser.
+- **Multiple instances:** delivery publishes on Redis channel `user:<id>`; every
+  API instance subscribes for the users connected to it.
+- **Reliability:** the inbox table is the source of truth. A reconnecting
+  client sends `lastSeenId` and gets what it missed.
+- **Heartbeat:** ping every 30 s; no pong by the next ping means the socket is dead and is terminated.
+- **Backpressure:** a client with over 1 MB unsent is disconnected (it replays on reconnect).
+- In-app text is plain text: render it with `textContent`, not as HTML.
 
 `POST /v1/notifications` body:
 
@@ -143,12 +165,17 @@ client ──POST + Idempotency-Key──▶ API ── Redis: replay / in-progr
            router: preferences (skip opted-out channels),
                    quiet hours (hold non-critical), one delivery per channel
                                     ▼
-     email-{lane} │ sms-{lane} │ push-{lane}   (separate workers per lane)
+  email-{lane} │ sms-{lane} │ push-{lane} │ in_app-{lane}  (workers per lane)
                                     │
      delivery worker: idempotent, timeout per send, retries with
      exponential backoff + jitter, after 5 attempts -> "dead-letter" queue
                                     ▼
-             mock providers: email -> MailHog, SMS / push -> Redis list
+     email -> MailHog   SMS / push -> Redis list (mocks)
+     in_app -> inbox table, then Redis PUBLISH user:<id>
+                                    │
+             every API instance SUBSCRIBEs for its connected users
+                                    ▼
+                  WebSocket -> the user's browser (any instance)
 ```
 
 Priority applies at every hop. A critical OTP is published by the relay

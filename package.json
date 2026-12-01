@@ -19,6 +19,8 @@
     "create-tenant": "node scripts/create-tenant.js",
     "repro": "node scripts/repro-reliability.js",
     "bench:priority": "node scripts/bench-priority.js",
+    "demo:multi-instance": "node scripts/demo-multi-instance.js",
+    "bench:pagination": "node scripts/bench-pagination.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -31,6 +33,7 @@
     "nodemailer": "^10.6.2",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

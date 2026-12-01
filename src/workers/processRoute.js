@@ -9,7 +9,7 @@ import { getQueue, queueName, laneFor, DEAD_LETTER_QUEUE } from '../queue/queues
 import { quietHoursDelayMs } from '../utils/quietHours.js';
 import { logger } from '../utils/logger.js';
 
-const CONTACT = { email: 'email', sms: 'phone', push: 'push_token' };
+const CONTACT = { email: 'email', sms: 'phone', push: 'push_token', in_app: 'user_id' };
 
 /**
  * Router: turns one notification into one delivery job per allowed channel.

@@ -32,7 +32,7 @@ const DEFAULT_MODE = Object.freeze({
  * deliver({ to, subject, body, messageId, signal }) does the "real" work of
  * the channel (SMTP for email, a fake network call for SMS/push).
  */
-export function createMockProvider({ channel, deliver }) {
+export function createMockProvider({ channel, deliver, name = `mock-${channel}` }) {
   const modeKey = `${config.QUEUE_PREFIX}:mock:${channel}`;
 
   async function getMode() {
@@ -41,7 +41,7 @@ export function createMockProvider({ channel, deliver }) {
   }
 
   return {
-    name: `mock-${channel}`,
+    name,
     channel,
     getMode,
 

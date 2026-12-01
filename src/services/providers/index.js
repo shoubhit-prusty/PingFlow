@@ -5,6 +5,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createMockProvider, recordSent } from './mock.js';
 import { sendEmail } from '../mailer.js';
+import { insertInboxItem } from '../../db/inbox.js';
+import { publishToUser } from '../../realtime/hub.js';
 import { config } from '../../utils/config.js';
 
 const email = createMockProvider({
@@ -31,7 +33,27 @@ const push = createMockProvider({
   },
 });
 
-export const providers = { email, sms, push };
+// In-app: our own "provider". 1) write the inbox row (the source of truth),
+// 2) publish a real-time event. Order matters: a client that connects in
+// between finds the item in the table; one already connected gets it live.
+// If publishing fails, the job is retried; the insert is idempotent and only
+// a NEW item is published, so the user never sees it twice.
+const inApp = createMockProvider({
+  channel: 'in_app',
+  name: 'inbox',
+  deliver: async ({ to: userId, subject, body, notificationId, category }) => {
+    const { item, inserted } = await insertInboxItem({
+      userId,
+      notificationId,
+      category,
+      title: subject,
+      body,
+    });
+    if (inserted) await publishToUser(userId, { type: 'notification', item });
+  },
+});
+
+export const providers = { email, sms, push, in_app: inApp };
 
 export function getProvider(channel) {
   const provider = providers[channel];

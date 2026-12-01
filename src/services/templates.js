@@ -6,9 +6,11 @@ import { insertTemplate, listTemplates } from '../db/templates.js';
 // or partials into it.
 const hbs = Handlebars.create();
 
-// Channels whose body is shown as HTML (an email client, a web inbox).
-// Their variables must be HTML-escaped. SMS and push are plain text.
-const HTML_CHANNELS = new Set(['email', 'in_app']);
+// Channels whose body is HTML. Their variables must be HTML-escaped.
+// SMS, push and in_app are plain text. In-app text is shown in OUR users'
+// browsers, so it's deliberately not HTML at all: clients render it with
+// textContent, and no tenant- or user-supplied markup can ever run there.
+const HTML_CHANNELS = new Set(['email']);
 
 // XSS (cross-site scripting) risk:
 // template variables often come from END USERS, not the tenant. If a user sets

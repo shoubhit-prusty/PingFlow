@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { logger } from './utils/logger.js';
 import { errorHandler } from './utils/errors.js';
@@ -6,9 +7,13 @@ import { meRoutes } from './api/me.js';
 import { templateRoutes } from './api/templates.js';
 import { notificationRoutes } from './api/notifications.js';
 import { userRoutes } from './api/users.js';
+import { inboxRoutes } from './api/inbox.js';
 import { adminRoutes } from './api/admin.js';
 import { authenticate } from './middleware/auth.js';
+import { attachRealtime } from './realtime/server.js';
 import { config } from './utils/config.js';
+
+const TEST_PAGE = new URL('../public/realtime-test.html', import.meta.url);
 
 // Builds the app but does NOT start listening. Tests import this and use
 // app.inject() to send fake requests without opening a real port.
@@ -40,14 +45,23 @@ export function buildApp() {
       v1.register(templateRoutes);
       v1.register(notificationRoutes);
       v1.register(userRoutes);
+      v1.register(inboxRoutes);
     },
     { prefix: '/v1' },
   );
 
-  // Chaos switch for the mock provider. Off unless ADMIN_TOKEN is set, and
-  // never available in production.
-  if (config.ADMIN_TOKEN && config.NODE_ENV !== 'production') {
-    app.register(adminRoutes, { prefix: '/admin' });
+  // WebSocket endpoint /v1/realtime. Authenticated by its own short-lived
+  // token (not the API key), checked during the HTTP upgrade.
+  attachRealtime(app);
+
+  if (config.NODE_ENV !== 'production') {
+    // Chaos switch for the mock providers. Off unless ADMIN_TOKEN is set.
+    if (config.ADMIN_TOKEN) app.register(adminRoutes, { prefix: '/admin' });
+
+    // Tiny page to try real-time notifications in a browser.
+    app.get('/realtime-test', async (request, reply) =>
+      reply.type('text/html; charset=utf-8').send(await readFile(TEST_PAGE, 'utf8')),
+    );
   }
 
   return app;

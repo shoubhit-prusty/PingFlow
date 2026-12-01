@@ -7,7 +7,8 @@ import { config } from '../utils/config.js';
 //   email-<lane>   delivery     -> email provider
 //   sms-<lane>     delivery     -> SMS provider
 //   push-<lane>    delivery     -> push provider
-export const CHANNELS = ['email', 'sms', 'push'];
+//   in_app-<lane>  delivery     -> inbox table + real-time push
+export const CHANNELS = ['email', 'sms', 'push', 'in_app'];
 export const ROUTE_STAGE = 'route';
 export const STAGES = [ROUTE_STAGE, ...CHANNELS];
 

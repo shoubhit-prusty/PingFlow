@@ -48,6 +48,29 @@ const schema = z.object({
   // Simulated network time of the SMS / push mocks.
   MOCK_SMS_LATENCY_MS: z.coerce.number().int().min(0).default(50),
   MOCK_PUSH_LATENCY_MS: z.coerce.number().int().min(0).default(30),
+  // Real-time (WebSocket) delivery of in-app notifications.
+  // Signs the short-lived tokens browsers use to open a WebSocket.
+  REALTIME_TOKEN_SECRET: z.string().min(32),
+  REALTIME_TOKEN_TTL_S: z.coerce.number().int().positive().default(900),
+  // true: fan out through Redis Pub/Sub so EVERY instance can reach its users.
+  // false: deliver only to sockets in the same process (the multi-instance bug,
+  // kept switchable for the demo).
+  REALTIME_PUBSUB: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  // Run the in-app delivery worker inside the API process (small deployments
+  // and the multi-instance demo). Normally the worker process does it.
+  EMBED_INAPP_WORKER: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  WS_HEARTBEAT_MS: z.coerce.number().int().positive().default(30000),
+  // A client whose unsent data passes this is too slow: disconnect it. It
+  // will reconnect and catch up from the inbox table.
+  WS_MAX_BUFFERED_BYTES: z.coerce.number().int().positive().default(1024 * 1024),
+  WS_REPLAY_LIMIT: z.coerce.number().int().positive().default(500),
+
   // Enables /admin/* routes when set. Never enabled in production.
   ADMIN_TOKEN: z.string().min(16).optional(),
 });

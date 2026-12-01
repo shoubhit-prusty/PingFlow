@@ -55,7 +55,9 @@ src/
   workers/      outbox relay and channel workers
   middleware/   request-level concerns (validation, errors, rate limits)
   utils/        logger, config, helpers
-scripts/        one-off CLI scripts (create-tenant)
+src/realtime/   WebSocket server, Pub/Sub hub, realtime tokens
+public/         dev-only test page (realtime-test.html)
+scripts/        CLI scripts: create-tenant, repro, benchmarks, demos
 tests/
 load-tests/
 docker-compose.yml
@@ -86,7 +88,7 @@ README.md
 | 3 | Templates API with Handlebars + HTML escaping, basic send flow (`POST /v1/notifications` → BullMQ `email` queue → email worker → MailHog), `GET /v1/notifications/:id` | Done |
 | 4 | Reliability: repro script, idempotency keys (DB unique + Redis), transactional outbox + relay (`FOR UPDATE SKIP LOCKED`), retries with backoff + jitter, DLQ, idempotent worker, mock provider with chaos modes | Done |
 | 5 | Routing: preferences + quiet hours API, router worker, priority lanes (critical/default/bulk) at every stage, scheduled notifications (BullMQ delayed jobs), SMS and push mock providers, priority benchmark | Done |
-| 6 | Circuit breaker and provider failover | Not started |
-| 7 | Real-time in-app delivery: WebSocket + Redis Pub/Sub across 2 instances | Not started |
+| 6 | Real-time in-app: inbox + cursor pagination, WebSocket with token auth, heartbeat, backpressure, reconnect replay, Redis Pub/Sub across instances, multi-instance demo, OFFSET vs cursor EXPLAIN ANALYZE | Done |
+| 7 | Circuit breaker and provider failover | Not started |
 | 8 | Observability: prom-client metrics, `/metrics`, structured logs, test suite pass | Not started |
 | 9 | k6 load tests, measured results, final README | Not started |

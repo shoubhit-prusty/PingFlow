@@ -118,8 +118,8 @@ export async function insertDeliveries(notificationId, plans) {
 export async function findDeliveryForSending(deliveryId) {
   const { rows } = await pool.query(
     `SELECT d.id, d.channel, d.status, d.notification_id,
-            n.data, n.template_name,
-            u.email, u.phone, u.push_token,
+            n.data, n.template_name, n.category,
+            u.id AS user_id, u.email, u.phone, u.push_token,
             t.channel AS template_channel, t.subject AS template_subject, t.body AS template_body
        FROM deliveries d
        JOIN notifications n ON n.id = d.notification_id

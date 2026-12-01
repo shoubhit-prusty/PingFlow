@@ -17,8 +17,8 @@ import { maybeCrash } from '../utils/faults.js';
 // 'pending', so a replay can rebuild the exact original response from the id.
 const acceptedResponse = (id) => ({ id, status: 'pending' });
 
-// Where each channel's address lives.
-const CONTACT_FIELD = { email: 'email', sms: 'phone', push: 'pushToken' };
+// Where each channel's address lives. In-app needs none: the user is the address.
+const CONTACT_FIELD = { email: 'email', sms: 'phone', push: 'pushToken', in_app: null };
 
 export async function createNotification(tenantId, input, idempotencyKey) {
   const requestHash = hashRequest(input);
@@ -38,7 +38,7 @@ async function validateChannels(tenantId, input) {
   };
 
   for (const channel of input.channels) {
-    if (!contact[CONTACT_FIELD[channel]]) {
+    if (CONTACT_FIELD[channel] && !contact[CONTACT_FIELD[channel]]) {
       throw new HttpError(
         422,
         'missing_contact',

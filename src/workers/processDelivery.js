@@ -13,7 +13,7 @@ import { getQueue, DEAD_LETTER_QUEUE } from '../queue/queues.js';
 import { config } from '../utils/config.js';
 import { logger } from '../utils/logger.js';
 
-const ADDRESS = { email: 'email', sms: 'phone', push: 'push_token' };
+const ADDRESS = { email: 'email', sms: 'phone', push: 'push_token', in_app: 'user_id' };
 
 /**
  * Handles one delivery job, for any channel: load -> render -> send -> record.
@@ -45,7 +45,15 @@ export async function processDelivery(deliveryId, { attempt = 1, maxAttempts = 1
     if (!to) throw new UnrecoverableError(`User has no ${ADDRESS[delivery.channel]}`);
     const { subject, body } = render(delivery);
 
-    await sendWithTimeout(provider, { to, subject, body, messageId: deliveryId });
+    await sendWithTimeout(provider, {
+      to,
+      subject,
+      body,
+      messageId: deliveryId,
+      // Extra context some providers need (the in-app one writes the inbox).
+      notificationId: delivery.notification_id,
+      category: delivery.category,
+    });
 
     // Remaining at-least-once window: a crash between the send above and the
     // update below means a resend on retry. Exactly-once would need the

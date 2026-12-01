@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PingFlow real-time test</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+  h1 { font-size: 1.25rem; }
+  fieldset { border: 1px solid #ccc; border-radius: 6px; padding: 1rem; }
+  label { display: block; margin: .25rem 0; }
+  input { width: 100%; padding: .35rem; box-sizing: border-box; font: inherit; }
+  button { margin-top: .5rem; padding: .4rem .9rem; font: inherit; cursor: pointer; }
+  #status { margin: 1rem 0; font-weight: 600; }
+  .ok { color: #137333; } .bad { color: #b3261e; } .wait { color: #8a6d00; }
+  ul { list-style: none; padding: 0; }
+  li { border: 1px solid #ddd; border-radius: 6px; padding: .6rem .8rem; margin-bottom: .5rem; }
+  li.new { border-color: #137333; background: #f1f8f2; }
+  .meta { color: #666; font-size: 12px; }
+  .note { color: #666; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>PingFlow real-time test</h1>
+<p class="note">
+  Dev-only page. In a real app the tenant's backend gets the token and the API
+  key never reaches the browser; here you paste it to keep the test simple.
+</p>
+
+<fieldset>
+  <label>API key <input id="apiKey" placeholder="pf_..."></label>
+  <label>User id (your app's user id) <input id="userId" value="cust_1"></label>
+  <button id="connect">Connect</button>
+  <button id="disconnect" disabled>Disconnect</button>
+</fieldset>
+
+<div id="status" class="wait">Not connected</div>
+<ul id="items"></ul>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  let ws = null;
+  let wantOpen = false;
+  let retry = 0;
+
+  // Last seen inbox id per user, kept across reloads, so a reconnect replays
+  // only what was missed.
+  const lastSeenKey = () => `pingflow:lastSeen:${$('userId').value}`;
+  const getLastSeen = () => localStorage.getItem(lastSeenKey());
+  const setLastSeen = (id) => {
+    if (Number(id) > Number(getLastSeen() ?? 0)) localStorage.setItem(lastSeenKey(), id);
+  };
+
+  function status(text, cls) {
+    $('status').textContent = text;
+    $('status').className = cls;
+  }
+
+  const shown = new Set();
+  function show(item, replayed) {
+    if (shown.has(item.id)) return; // drop duplicates (at-least-once delivery)
+    shown.add(item.id);
+    const li = document.createElement('li');
+    if (!replayed) li.className = 'new';
+    // textContent, never innerHTML: nothing from the server is treated as HTML.
+    const title = document.createElement('strong');
+    title.textContent = item.title ?? '(no title)';
+    const body = document.createElement('div');
+    body.textContent = item.body;
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = `#${item.id} · ${item.category ?? ''} · ${new Date(item.createdAt).toLocaleString()}${replayed ? ' · replayed' : ' · live'}`;
+    li.append(title, body, meta);
+    $('items').prepend(li);
+    setLastSeen(item.id);
+  }
+
+  async function connect() {
+    wantOpen = true;
+    $('connect').disabled = true;
+    $('disconnect').disabled = false;
+    status('Getting token...', 'wait');
+    try {
+      const res = await fetch(`/v1/users/${encodeURIComponent($('userId').value)}/realtime-token`, {
+        method: 'POST',
+        headers: { 'X-API-Key': $('apiKey').value },
+      });
+      if (!res.ok) throw new Error(`token request failed: HTTP ${res.status}`);
+      const { path } = await res.json();
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const lastSeen = getLastSeen();
+      const url = `${proto}://${location.host}${path}${lastSeen ? `&lastSeenId=${lastSeen}` : ''}`;
+
+      let replaying = Boolean(lastSeen);
+      ws = new WebSocket(url);
+      ws.onopen = () => {
+        retry = 0;
+        status(`Connected${lastSeen ? ` (replaying after #${lastSeen})` : ''}`, 'ok');
+      };
+      ws.onmessage = (e) => {
+        const msg = JSON.parse(e.data);
+        if (msg.type === 'notification') show(msg.item, replaying);
+        if (msg.type === 'replay_complete') {
+          replaying = false;
+          status(`Connected · replayed ${msg.count}${msg.truncated ? ' (more available over HTTP)' : ''}`, 'ok');
+        }
+      };
+      ws.onclose = (e) => {
+        if (!wantOpen) return status('Disconnected', 'wait');
+        // Reconnect with backoff + jitter (same idea as the server's retries).
+        const delay = Math.min(30000, 1000 * 2 ** retry++) * (0.5 + Math.random() / 2);
+        status(`Connection closed (${e.code}). Reconnecting in ${Math.round(delay / 1000)}s...`, 'bad');
+        setTimeout(() => wantOpen && connect(), delay);
+      };
+    } catch (err) {
+      status(err.message, 'bad');
+      $('connect').disabled = false;
+      $('disconnect').disabled = true;
+      wantOpen = false;
+    }
+  }
+
+  $('connect').onclick = connect;
+  $('disconnect').onclick = () => {
+    wantOpen = false;
+    ws?.close();
+    $('connect').disabled = false;
+    $('disconnect').disabled = true;
+  };
+</script>
+</body>
+</html>

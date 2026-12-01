@@ -30,7 +30,7 @@ export async function setupTestApp() {
       return { tenant, apiKey };
     },
 
-    // A tenant with an 'order_confirmed' template for email, SMS and push.
+    // A tenant with an 'order_confirmed' template for email, SMS, push and in-app.
     async newTenantWithTemplate(name = 'Test Tenant') {
       const created = await t.newTenant(name);
       const templates = [
@@ -41,6 +41,7 @@ export async function setupTestApp() {
         },
         { channel: 'sms', body: 'Hi {{name}}, order {{orderId}} is on its way.' },
         { channel: 'push', subject: 'Order {{orderId}}', body: 'On its way, {{name}}!' },
+        { channel: 'in_app', subject: 'Order {{orderId}}', body: 'Hi {{name}}, order {{orderId}} shipped.' },
       ];
       for (const tpl of templates) {
         await t
