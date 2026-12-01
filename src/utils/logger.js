@@ -3,7 +3,8 @@ import { config } from './config.js';
 
 // JSON logs in production (machines read them), pretty logs in development
 // (humans read them). Same logger API either way.
-const usePretty = config.NODE_ENV === 'development';
+// (Pretty printing also costs CPU on every log line: use json for load tests.)
+const usePretty = config.NODE_ENV === 'development' && config.LOG_FORMAT === 'pretty';
 
 export const logger = pino({
   level: config.LOG_LEVEL,

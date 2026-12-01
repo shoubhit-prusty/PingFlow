@@ -59,6 +59,8 @@ src/realtime/   WebSocket server, Pub/Sub hub, realtime tokens
 public/         dev-only test page (realtime-test.html)
 scripts/        CLI scripts: create-tenant, repro, benchmarks, demos
 monitoring/     Prometheus config, Grafana datasource + dashboard
+deploy/         nginx config for the 2-instance cluster
+Dockerfile      one image for API, workers and migrations
 tests/
 load-tests/
 docker-compose.yml
@@ -91,5 +93,4 @@ README.md
 | 5 | Routing: preferences + quiet hours API, router worker, priority lanes (critical/default/bulk) at every stage, scheduled notifications (BullMQ delayed jobs), SMS and push mock providers, priority benchmark | Done |
 | 6 | Real-time in-app: inbox + cursor pagination, WebSocket with token auth, heartbeat, backpressure, reconnect replay, Redis Pub/Sub across instances, multi-instance demo, OFFSET vs cursor EXPLAIN ANALYZE | Done |
 | 7 | Hardening: circuit breaker + fallback email provider, per-tenant token bucket (Redis Lua), digest window, Prometheus metrics (API + workers), graceful shutdown with drain, optional Prometheus + Grafana | Done |
-| 8 | Remaining observability polish and full test pass | Not started |
-| 9 | k6 load tests, measured results, final README | Not started |
+| 8 | Measurement and docs: k6 throughput / WebSocket / failure tests (local and 2 instances behind nginx), results summary, Dockerfile + cluster compose profile, README with Mermaid diagrams and trade-offs, PROBLEMS.md cleanup | Done (my measured numbers still to fill in) |

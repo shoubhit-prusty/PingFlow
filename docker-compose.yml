@@ -1,6 +1,28 @@
 # Local infrastructure for PingFlow.
 # Start:  docker compose up -d
 # Stop:   docker compose down        (add -v to also wipe the database)
+#
+# Profiles (opt-in extras):
+#   --profile monitoring   Prometheus + Grafana
+#   --profile cluster      2 API instances behind nginx (:8080) + workers, in containers
+
+# Settings shared by every PingFlow container in the cluster profile.
+x-pingflow-env: &pingflow-env
+  # Its OWN database: two deployments must never share one outbox table, or
+  # each relay publishes the other's rows into its own queues.
+  DATABASE_URL: postgres://pingflow:pingflow@postgres:5432/pingflow_cluster
+  REDIS_URL: redis://redis:6379
+  SMTP_HOST: mailhog
+  SMTP_PORT: "1025"
+  # Own queue namespace, so it never shares jobs with `npm run dev:workers`.
+  QUEUE_PREFIX: pingflow-cluster
+  # development = admin chaos switch on (needed by the failure load test).
+  NODE_ENV: development
+  LOG_FORMAT: json
+  LOG_LEVEL: warn
+  ADMIN_TOKEN: dev-admin-token-change-me
+  REALTIME_TOKEN_SECRET: cluster-dev-realtime-secret-0123456789abcdef
+  REALTIME_PUBSUB: "true"
 
 services:
   postgres:
@@ -68,6 +90,54 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
+
+  # --- Optional cluster (only with: docker compose --profile cluster up -d --build)
+  # Same Postgres / Redis / MailHog as above.
+  migrate:
+    build: .
+    profiles: ["cluster"]
+    command: ["sh", "-c", "node scripts/ensure-database.js && node src/db/migrate.js"]
+    environment: *pingflow-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api1:
+    build: .
+    profiles: ["cluster"]
+    environment: *pingflow-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  api2:
+    build: .
+    profiles: ["cluster"]
+    environment: *pingflow-env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  workers:
+    build: .
+    profiles: ["cluster"]
+    command: ["node", "src/workers/all.js"]
+    environment: *pingflow-env
+    ports:
+      - "9201:9101" # worker metrics (9101 is used by `npm run dev:workers`)
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  nginx:
+    image: nginx:1.27-alpine
+    profiles: ["cluster"]
+    ports:
+      - "8080:80" # http://localhost:8080 -> api1 / api2
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api1
+      - api2
 
 volumes:
   pgdata:

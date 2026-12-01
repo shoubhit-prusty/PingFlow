@@ -14,6 +14,8 @@ const schema = z.object({
   HOST: z.string().default('0.0.0.0'),
   PORT: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.enum(['silent', 'fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+  // 'pretty' (dev terminal) or 'json' (containers, log shippers, load tests).
+  LOG_FORMAT: z.enum(['pretty', 'json']).default('pretty'),
   DATABASE_URL: z.string().url(),
   REDIS_URL: z.string().url(),
   // An IP, not 'localhost': Nodemailer resolves hostnames with real DNS

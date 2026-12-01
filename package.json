@@ -21,6 +21,7 @@
     "bench:priority": "node scripts/bench-priority.js",
     "demo:multi-instance": "node scripts/demo-multi-instance.js",
     "bench:pagination": "node scripts/bench-pagination.js",
+    "results": "node scripts/summarize-results.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
