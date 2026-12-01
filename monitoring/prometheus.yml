@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  # API: HTTP timings, WebSocket connections, queue depth, rate limiting.
+  - job_name: pingflow-api
+    static_configs:
+      - targets: ["host.docker.internal:3000"]
+
+  # Background workers (npm run workers): deliveries, latency, circuit breakers.
+  - job_name: pingflow-workers
+    static_configs:
+      - targets: ["host.docker.internal:9101"]

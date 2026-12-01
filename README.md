@@ -60,7 +60,12 @@ X-API-Key: pf_...
 ```
 
 Missing, unknown or revoked keys get `401`. Only a SHA-256 hash of each key
-is stored. `/health` is public.
+is stored. `/health` and `/metrics` are public.
+
+**Rate limits:** each tenant has a token bucket (default 20 requests/s, bursts
+up to 40; override per tenant in `tenants.rate_limit_per_sec` /
+`rate_limit_burst`). Over the limit: `429` with `Retry-After`. Every response
+carries `RateLimit-Limit` and `RateLimit-Remaining`.
 
 ## Local services
 
@@ -70,6 +75,13 @@ is stored. `/health` is public.
 | MailHog UI (email) | http://localhost:8025 |
 | Postgres | localhost:5433 (user/pass/db: `pingflow`) |
 | Redis | localhost:6379 |
+| API metrics | http://localhost:3000/metrics |
+| Worker metrics | http://localhost:9101/metrics |
+| Prometheus (optional) | http://localhost:9090 |
+| Grafana (optional) | http://localhost:3001 (dashboard "PingFlow"; admin / admin) |
+
+Monitoring is optional: `docker compose --profile monitoring up -d` starts
+Prometheus and Grafana with the PingFlow dashboard already loaded.
 
 Sent SMS and push messages (mocks) are kept in Redis:
 `docker compose exec redis redis-cli LRANGE pingflow:mock:sent:sms 0 9`
@@ -118,6 +130,7 @@ http://localhost:3000/realtime-test, paste an API key, connect, and send an
 | `category` | `transactional` | Matched against the user's preferences |
 | `priority` | `normal` | `critical` (OTP, security: own lane, ignores quiet hours), `high`, `normal`, `bulk` (marketing) |
 | `scheduledAt` | now | ISO time, up to 30 days ahead |
+| `digestWindowSec` | none | Combine this user's notifications of the same category within the window into one (template can use `{{digestCount}}`, `{{digestItems}}`). Not for `critical`. Later ones answer `{ "status": "digested", "digestedInto": "<id>" }` |
 
 Errors always look like `{ "error": "code", "message": "...", "details": [...] }`.
 
@@ -147,7 +160,19 @@ Invoke-RestMethod -Method Put http://localhost:3000/admin/mock-provider/sms -Hea
 Invoke-RestMethod -Method Delete http://localhost:3000/admin/mock-provider/sms -Headers $adm   # back to normal
 ```
 
+Providers: `email`, `email_backup`, `sms`, `push`, `in_app`.
 Modes: `normal`, `fail` (100%), `flaky` (`failRate`), `slow` (`delayMs`, hits the provider timeout).
+
+### Failure handling
+
+- **Circuit breaker per provider:** after 5 consecutive failures the circuit
+  opens; calls fail fast for 30 s, then one trial call decides whether to close it.
+- **Fallback:** while the primary email provider's circuit is open, email goes
+  through `email_backup`. A single failure does not fail over (a timeout may
+  still have delivered); the job retries with backoff instead.
+- **Graceful shutdown (SIGTERM / Ctrl+C):** `/health` turns 503 (optionally
+  wait `SHUTDOWN_DRAIN_MS`), stop accepting requests, close WebSockets with
+  1001, let in-flight jobs finish, then close queues, Postgres and Redis.
 
 ## Architecture (so far)
 
@@ -167,8 +192,9 @@ client ──POST + Idempotency-Key──▶ API ── Redis: replay / in-progr
                                     ▼
   email-{lane} │ sms-{lane} │ push-{lane} │ in_app-{lane}  (workers per lane)
                                     │
-     delivery worker: idempotent, timeout per send, retries with
-     exponential backoff + jitter, after 5 attempts -> "dead-letter" queue
+     delivery worker: idempotent, timeout per send, circuit breaker per
+     provider (email fails over to the backup while the primary is open),
+     retries with exponential backoff + jitter, after 5 attempts -> "dead-letter" queue
                                     ▼
      email -> MailHog   SMS / push -> Redis list (mocks)
      in_app -> inbox table, then Redis PUBLISH user:<id>

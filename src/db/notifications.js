@@ -6,9 +6,10 @@ export async function insertNotification(client, n) {
   const { rows } = await client.query(
     `INSERT INTO notifications
        (tenant_id, user_id, category, priority, channels, idempotency_key,
-        request_hash, template_name, data, scheduled_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-     RETURNING id, status, created_at`,
+        request_hash, template_name, data, scheduled_at,
+        id, status, digest_window_sec, digest_parent_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     RETURNING id, status, digest_parent_id, created_at`,
     [
       n.tenantId,
       n.userId,
@@ -20,6 +21,10 @@ export async function insertNotification(client, n) {
       n.templateName,
       n.data,
       n.scheduledAt ?? null,
+      n.id,
+      n.status ?? 'pending',
+      n.digestWindowSec ?? null,
+      n.digestParentId ?? null,
     ],
   );
   return rows[0];
@@ -28,7 +33,8 @@ export async function insertNotification(client, n) {
 // The row that already owns this idempotency key (uses the UNIQUE index).
 export async function findNotificationByIdempotencyKey(tenantId, idempotencyKey) {
   const { rows } = await pool.query(
-    `SELECT id, request_hash FROM notifications WHERE tenant_id = $1 AND idempotency_key = $2`,
+    `SELECT id, status, digest_parent_id, request_hash
+       FROM notifications WHERE tenant_id = $1 AND idempotency_key = $2`,
     [tenantId, idempotencyKey],
   );
   return rows[0] ?? null;
@@ -41,7 +47,8 @@ export async function findNotificationByIdempotencyKey(tenantId, idempotencyKey)
 export async function findNotification(tenantId, id) {
   const { rows } = await pool.query(
     `SELECT n.id, n.status, n.category, n.priority, n.channels, n.template_name,
-            n.scheduled_at, n.created_at, u.external_id AS user_external_id,
+            n.scheduled_at, n.created_at, n.digest_parent_id, n.digest,
+            u.external_id AS user_external_id,
             COALESCE(
               json_agg(
                 json_build_object(
@@ -71,7 +78,7 @@ export async function findNotification(tenantId, id) {
 
 export async function findNotificationForRouting(notificationId) {
   const { rows } = await pool.query(
-    `SELECT n.id, n.status, n.priority, n.category, n.channels,
+    `SELECT n.id, n.status, n.priority, n.category, n.channels, n.data, n.digest_window_sec,
             u.id AS user_id, u.email, u.phone, u.push_token,
             u.timezone, u.quiet_hours_start, u.quiet_hours_end
        FROM notifications n
@@ -110,6 +117,28 @@ export async function insertDeliveries(notificationId, plans) {
   return rows;
 }
 
+/**
+ * Digest leader: count the members folded into it and store
+ * { count, items } on the leader for rendering. Recomputed from the members
+ * every time, so a retried route job writes the same result (idempotent).
+ * Items are capped: a digest of 500 likes shows the first few.
+ */
+export async function buildDigest(leaderId, leaderData, maxItems = 20) {
+  const { rows } = await pool.query(
+    `SELECT count(*)::int AS members,
+            COALESCE(
+              (SELECT json_agg(data ORDER BY created_at)
+                 FROM (SELECT data, created_at FROM notifications
+                        WHERE digest_parent_id = $1 ORDER BY created_at LIMIT $2) first_members),
+              '[]') AS items
+       FROM notifications WHERE digest_parent_id = $1`,
+    [leaderId, maxItems - 1],
+  );
+  const digest = { count: 1 + rows[0].members, items: [leaderData, ...rows[0].items] };
+  await pool.query('UPDATE notifications SET digest = $2 WHERE id = $1', [leaderId, digest]);
+  return digest;
+}
+
 // ---- Used by the delivery worker ----
 
 // Everything needed to send one delivery, in one query.
@@ -117,8 +146,9 @@ export async function insertDeliveries(notificationId, plans) {
 // delivery fails with a clear error) instead of the row vanishing.
 export async function findDeliveryForSending(deliveryId) {
   const { rows } = await pool.query(
-    `SELECT d.id, d.channel, d.status, d.notification_id,
-            n.data, n.template_name, n.category,
+    `SELECT d.id, d.channel, d.status, d.notification_id, d.not_before,
+            n.data, n.digest, n.template_name, n.category, n.priority,
+            n.created_at, n.scheduled_at,
             u.id AS user_id, u.email, u.phone, u.push_token,
             t.channel AS template_channel, t.subject AS template_subject, t.body AS template_body
        FROM deliveries d

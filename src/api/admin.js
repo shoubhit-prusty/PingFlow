@@ -2,10 +2,10 @@ import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../utils/config.js';
 import { parseOrThrow } from '../utils/errors.js';
-import { getProvider } from '../services/providers/index.js';
-import { CHANNELS } from '../queue/queues.js';
+import { getProvider, providers } from '../services/providers/index.js';
 
-const paramsSchema = z.object({ channel: z.enum(CHANNELS) });
+// email, email_backup, sms, push, in_app
+const paramsSchema = z.object({ provider: z.enum(Object.keys(providers)) });
 
 const modeSchema = z.object({
   mode: z.enum(['normal', 'fail', 'flaky', 'slow']),
@@ -32,13 +32,13 @@ export async function adminRoutes(app) {
     }
   });
 
-  const provider = (request) => getProvider(parseOrThrow(paramsSchema, request.params).channel);
+  const provider = (request) => getProvider(parseOrThrow(paramsSchema, request.params).provider);
 
-  app.get('/mock-provider/:channel', (request) => provider(request).getMode());
+  app.get('/mock-provider/:provider', (request) => provider(request).getMode());
 
-  app.put('/mock-provider/:channel', (request) =>
+  app.put('/mock-provider/:provider', (request) =>
     provider(request).setMode(parseOrThrow(modeSchema, request.body ?? {})),
   );
 
-  app.delete('/mock-provider/:channel', (request) => provider(request).resetMode());
+  app.delete('/mock-provider/:provider', (request) => provider(request).resetMode());
 }

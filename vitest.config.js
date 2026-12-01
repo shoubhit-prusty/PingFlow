@@ -34,6 +34,13 @@ export default defineConfig({
       REALTIME_TOKEN_SECRET: 'test-realtime-secret-0123456789abcdef0123',
       REALTIME_PUBSUB: 'true',
       WS_HEARTBEAT_MS: '60000',
+      CB_FAILURE_THRESHOLD: '3',
+      CB_RESET_TIMEOUT_MS: '300',
+      // Effectively unlimited, so normal tests never hit the limiter; the
+      // rate-limit tests set tight limits on their own tenant.
+      RATE_LIMIT_RPS: '100000',
+      RATE_LIMIT_BURST: '100000',
+      WORKER_METRICS_PORT: '0',
       ADMIN_TOKEN: 'test-admin-token-123456',
     },
     globalSetup: './tests/globalSetup.js',

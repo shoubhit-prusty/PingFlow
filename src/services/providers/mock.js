@@ -32,8 +32,10 @@ const DEFAULT_MODE = Object.freeze({
  * deliver({ to, subject, body, messageId, signal }) does the "real" work of
  * the channel (SMTP for email, a fake network call for SMS/push).
  */
-export function createMockProvider({ channel, deliver, name = `mock-${channel}` }) {
-  const modeKey = `${config.QUEUE_PREFIX}:mock:${channel}`;
+// `key` identifies this provider's chaos switch (two providers on the same
+// channel, like primary and backup email, need separate switches).
+export function createMockProvider({ channel, deliver, key = channel, name = `mock-${channel}` }) {
+  const modeKey = `${config.QUEUE_PREFIX}:mock:${key}`;
 
   async function getMode() {
     const stored = await redis.get(modeKey);
@@ -41,6 +43,7 @@ export function createMockProvider({ channel, deliver, name = `mock-${channel}` 
   }
 
   return {
+    key,
     name,
     channel,
     getMode,

@@ -23,8 +23,18 @@ async function check(fn) {
   }
 }
 
+// Set when shutdown starts. /health then answers 503 so the load balancer
+// stops sending NEW traffic here while in-flight work finishes.
+let shuttingDown = false;
+export function markShuttingDown() {
+  shuttingDown = true;
+}
+
 export async function healthRoutes(app) {
   app.get('/health', async (request, reply) => {
+    if (shuttingDown) {
+      return reply.code(503).send({ status: 'shutting_down' });
+    }
     // Run both checks in parallel; total time is the slower one, not the sum.
     const [postgres, redisCheck] = await Promise.all([
       check(() => pool.query('SELECT 1')),

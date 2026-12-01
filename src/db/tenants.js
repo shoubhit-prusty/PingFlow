@@ -13,7 +13,7 @@ export async function insertTenant({ name, apiKeyHash, apiKeyPrefix }) {
 // Uses tenants_api_key_hash_idx. Revoked keys are treated as unknown.
 export async function findActiveTenantByKeyHash(apiKeyHash) {
   const { rows } = await pool.query(
-    `SELECT id, name, api_key_prefix
+    `SELECT id, name, api_key_prefix, rate_limit_per_sec, rate_limit_burst
        FROM tenants
       WHERE api_key_hash = $1
         AND revoked_at IS NULL`,

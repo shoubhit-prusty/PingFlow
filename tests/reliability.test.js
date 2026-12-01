@@ -5,6 +5,7 @@ import { processDelivery } from '../src/workers/processDelivery.js';
 import { createDeliveryWorkers, closeWorkers } from '../src/workers/createWorkers.js';
 import { getQueue, DEAD_LETTER_QUEUE } from '../src/queue/queues.js';
 import { providers, resetAllMockModes } from '../src/services/providers/index.js';
+import { resetBreakers } from '../src/services/providers/breakers.js';
 import { markDeliverySent } from '../src/db/notifications.js';
 import { config } from '../src/utils/config.js';
 
@@ -39,7 +40,11 @@ describe('Retries, DLQ, idempotent worker, mock providers', () => {
     ({ apiKey } = await t.newTenantWithTemplate('Reliability Tenant'));
   });
 
-  afterEach(() => resetAllMockModes());
+  // Breakers live in process memory: start every test with closed circuits.
+  afterEach(async () => {
+    await resetAllMockModes();
+    resetBreakers();
+  });
   afterAll(() => t.close());
 
   // Create + route an email notification; return ids and the recipient.
@@ -59,7 +64,7 @@ describe('Retries, DLQ, idempotent worker, mock providers', () => {
   it('worker is idempotent: the same job twice sends ONE email', async () => {
     const { notificationId, deliveryId, to } = await newDelivery();
 
-    expect(await processDelivery(deliveryId)).toEqual({ outcome: 'sent' });
+    expect(await processDelivery(deliveryId)).toMatchObject({ outcome: 'sent' });
     expect(await processDelivery(deliveryId)).toEqual({ outcome: 'skipped' });
 
     expect(await mailhogMessagesTo(to)).toHaveLength(1);
@@ -91,7 +96,7 @@ describe('Retries, DLQ, idempotent worker, mock providers', () => {
     });
 
     await email.setMode({ mode: 'normal' }); // provider recovers
-    expect(await processDelivery(deliveryId, { attempt: 2, maxAttempts: 5 })).toEqual({
+    expect(await processDelivery(deliveryId, { attempt: 2, maxAttempts: 5 })).toMatchObject({
       outcome: 'sent',
     });
 
@@ -101,8 +106,11 @@ describe('Retries, DLQ, idempotent worker, mock providers', () => {
     expect(await mailhogMessagesTo(to)).toHaveLength(1);
   });
 
-  it('fail 100%: the real worker retries with backoff, then dead-letters it', async () => {
+  it('primary AND backup down: the real worker retries with backoff, then dead-letters it', async () => {
+    // With only the primary down, the circuit breaker would fail over to the
+    // backup (see circuit-breaker.test.js). Take both down.
     await email.setMode({ mode: 'fail' });
+    await providers.email_backup.setMode({ mode: 'fail' });
     const { notificationId, deliveryId, to } = await newDelivery(); // router queued the job
 
     const workers = createDeliveryWorkers({ channels: ['email'], concurrency: 1 });
@@ -139,7 +147,7 @@ describe('Retries, DLQ, idempotent worker, mock providers', () => {
     );
 
     await email.setMode({ mode: 'flaky', failRate: 0 });
-    expect(await processDelivery(deliveryId, { attempt: 2, maxAttempts: 5 })).toEqual({
+    expect(await processDelivery(deliveryId, { attempt: 2, maxAttempts: 5 })).toMatchObject({
       outcome: 'sent',
     });
   });

@@ -113,7 +113,7 @@ describe('Notifications API + email delivery', () => {
     const { email } = await t.route(apiKey, body.id);
     expect(email.status).toBe('queued');
 
-    expect(await processDelivery(email.id)).toEqual({ outcome: 'sent' });
+    expect(await processDelivery(email.id)).toMatchObject({ outcome: 'sent' });
 
     const after = (await get(body.id)).body;
     expect(after.status).toBe('completed');

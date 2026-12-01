@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { parseOrThrow, HttpError } from '../utils/errors.js';
 import { createNotification, getNotification } from '../services/notifications.js';
 import { CHANNELS } from '../queue/queues.js';
+import { config } from '../utils/config.js';
 
 const MAX_SCHEDULE_AHEAD_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
@@ -33,7 +34,18 @@ const createNotificationSchema = z.object({
       'can be at most 30 days ahead',
     )
     .optional(),
-});
+  // Combine notifications of the same user + category sent within this many
+  // seconds into one. Template may use {{digestCount}} and {{digestItems}}.
+  digestWindowSec: z.number().int().min(1).max(config.DIGEST_MAX_WINDOW_SEC).optional(),
+})
+  .refine((n) => !(n.digestWindowSec && n.priority === 'critical'), {
+    message: 'critical notifications are never digested',
+    path: ['digestWindowSec'],
+  })
+  .refine((n) => !(n.digestWindowSec && n.scheduledAt), {
+    message: 'use either scheduledAt or digestWindowSec, not both',
+    path: ['digestWindowSec'],
+  });
 
 // Required: "never send duplicates" can't be promised if clients may skip it.
 const headersSchema = z.object({

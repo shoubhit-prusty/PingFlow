@@ -58,6 +58,7 @@ src/
 src/realtime/   WebSocket server, Pub/Sub hub, realtime tokens
 public/         dev-only test page (realtime-test.html)
 scripts/        CLI scripts: create-tenant, repro, benchmarks, demos
+monitoring/     Prometheus config, Grafana datasource + dashboard
 tests/
 load-tests/
 docker-compose.yml
@@ -89,6 +90,6 @@ README.md
 | 4 | Reliability: repro script, idempotency keys (DB unique + Redis), transactional outbox + relay (`FOR UPDATE SKIP LOCKED`), retries with backoff + jitter, DLQ, idempotent worker, mock provider with chaos modes | Done |
 | 5 | Routing: preferences + quiet hours API, router worker, priority lanes (critical/default/bulk) at every stage, scheduled notifications (BullMQ delayed jobs), SMS and push mock providers, priority benchmark | Done |
 | 6 | Real-time in-app: inbox + cursor pagination, WebSocket with token auth, heartbeat, backpressure, reconnect replay, Redis Pub/Sub across instances, multi-instance demo, OFFSET vs cursor EXPLAIN ANALYZE | Done |
-| 7 | Circuit breaker and provider failover | Not started |
-| 8 | Observability: prom-client metrics, `/metrics`, structured logs, test suite pass | Not started |
+| 7 | Hardening: circuit breaker + fallback email provider, per-tenant token bucket (Redis Lua), digest window, Prometheus metrics (API + workers), graceful shutdown with drain, optional Prometheus + Grafana | Done |
+| 8 | Remaining observability polish and full test pass | Not started |
 | 9 | k6 load tests, measured results, final README | Not started |

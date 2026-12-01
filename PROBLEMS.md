@@ -30,3 +30,23 @@ Template:
   After, migrations connect and apply.
 - **Lesson:** When an auth error says a user doesn't exist but you just created
   it, first check you're talking to the server you think you are.
+
+## First email of a process sometimes timed out
+- **Symptom:** In tests, the *first* email sent by a test file occasionally
+  failed with `mock-email timed out after 1500ms`; every later send in the same
+  file took ~55 ms. Seen in Part 4 (I raised the timeout from 300 ms to
+  1500 ms, which only hid it) and again in Part 7.
+- **Root cause:** `SMTP_HOST=localhost`. Nodemailer resolves the host itself
+  with real DNS queries (`dns.resolve4` / `resolve6`) before falling back to the
+  OS lookup, and caches the result for 5 minutes. So the first send of each
+  process waited on the network's DNS server to answer about "localhost".
+  Usually ~80 ms, but whenever that DNS server was slow, it took seconds.
+  Found by timing a cold vs warm send for both hosts, then reading Nodemailer's
+  `shared/index.js`.
+- **Fix:** `SMTP_HOST=127.0.0.1` (default and `.env.example`). An IP address
+  needs no lookup.
+- **Before / after:** cold send, 3 runs each on my machine:
+  `localhost` 148 / 137 / 141 ms vs `127.0.0.1` 65 / 62 / 64 ms; warm sends
+  ~55 ms for both. The full suite then passed twice in a row with no timeouts.
+- **Lesson:** "Only the first one is slow" usually means a cache is cold: DNS,
+  connections, JIT. Find the cache instead of raising the timeout.

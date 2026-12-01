@@ -116,6 +116,12 @@ export function sendSafely(ws, event, maxBuffered = config.WS_MAX_BUFFERED_BYTES
 
 export const connectedUserCount = () => socketsByUser.size;
 
+export function connectedSocketCount() {
+  let total = 0;
+  for (const sockets of socketsByUser.values()) total += sockets.size;
+  return total;
+}
+
 export async function closeHub() {
   socketsByUser.clear();
   if (subscriber) {

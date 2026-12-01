@@ -11,8 +11,8 @@ const transporter = nodemailer.createTransport({
 
 // messageId: we pass a stable id per delivery, so a resend after a crash
 // carries the same Message-ID and a receiver CAN recognise the duplicate.
-export function sendEmail({ to, subject, html, messageId }) {
-  return transporter.sendMail({ from: config.SMTP_FROM, to, subject, html, messageId });
+export function sendEmail({ to, subject, html, messageId, from = config.SMTP_FROM, headers }) {
+  return transporter.sendMail({ from, to, subject, html, messageId, headers });
 }
 
 export function closeMailer() {

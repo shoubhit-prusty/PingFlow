@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { withTransaction } from '../db/pool.js';
 import {
   insertNotification,
@@ -10,12 +11,19 @@ import { findTemplate } from '../db/templates.js';
 import { renderTemplate } from './templates.js';
 import { withIdempotency, hashRequest, assertSameRequest } from './idempotency.js';
 import { ROUTE_STAGE, PRIORITY_RANK, laneFor, queueName } from '../queue/queues.js';
+import { joinDigest, releaseDigest, DIGEST_GRACE_MS } from './digest.js';
 import { HttpError } from '../utils/errors.js';
 import { maybeCrash } from '../utils/faults.js';
+import { digestedTotal } from '../utils/metrics.js';
 
-// What POST /v1/notifications answers. A new notification is always
-// 'pending', so a replay can rebuild the exact original response from the id.
-const acceptedResponse = (id) => ({ id, status: 'pending' });
+// What POST /v1/notifications answers: 'pending', or 'digested' (folded into
+// an earlier notification, with its id). A notification's status at creation
+// is one of those two and 'digested' never changes, so a replay can rebuild
+// the exact original response from the row.
+const acceptedResponse = (n) =>
+  n.status === 'digested'
+    ? { id: n.id, status: 'digested', digestedInto: n.digest_parent_id }
+    : { id: n.id, status: 'pending' };
 
 // Where each channel's address lives. In-app needs none: the user is the address.
 const CONTACT_FIELD = { email: 'email', sms: 'phone', push: 'pushToken', in_app: null };
@@ -53,12 +61,36 @@ async function validateChannels(tenantId, input) {
         `No ${channel} template named "${input.template}"`,
       );
     }
-    renderTemplate(template, input.data); // throws 422 if a variable is missing
+    // Throws 422 if a variable is missing. With a digest the template may use
+    // {{digestCount}} / {{digestItems}}, so check it with sample values.
+    const data = input.digestWindowSec
+      ? { ...input.data, digestCount: 1, digestItems: [input.data] }
+      : input.data;
+    renderTemplate(template, data);
   }
 }
 
 async function createOnce(tenantId, input, idempotencyKey, requestHash) {
   await validateChannels(tenantId, input);
+
+  // Our id, chosen up front so the digest store can point at it.
+  const id = randomUUID();
+  const digestRef = {
+    tenantId,
+    externalUserId: input.user.id,
+    category: input.category,
+    notificationId: id,
+  };
+  const digest = input.digestWindowSec
+    ? await joinDigest({ ...digestRef, windowSec: input.digestWindowSec })
+    : { role: 'single' };
+  const isMember = digest.role === 'member';
+
+  // A leader is routed when its window closes, so members can join it first.
+  const routeAt =
+    digest.role === 'leader'
+      ? new Date(Date.now() + input.digestWindowSec * 1000 + DIGEST_GRACE_MS).toISOString()
+      : (input.scheduledAt ?? null);
 
   // Save user + notification + outbox message atomically.
   // Deliveries are NOT created here any more: the router creates them at
@@ -73,6 +105,7 @@ async function createOnce(tenantId, input, idempotencyKey, requestHash) {
         pushToken: input.user.pushToken,
       });
       const created = await insertNotification(client, {
+        id,
         tenantId,
         userId: user.id,
         category: input.category,
@@ -83,7 +116,13 @@ async function createOnce(tenantId, input, idempotencyKey, requestHash) {
         templateName: input.template,
         data: input.data,
         scheduledAt: input.scheduledAt,
+        status: isMember ? 'digested' : 'pending',
+        digestWindowSec: input.digestWindowSec,
+        digestParentId: isMember ? digest.leaderId : null,
       });
+
+      // A digest member is never sent on its own: no outbox row.
+      if (isMember) return created;
 
       // Transactional outbox: "route this notification", in the SAME
       // transaction. The priority decides how soon the relay publishes it
@@ -97,20 +136,21 @@ async function createOnce(tenantId, input, idempotencyKey, requestHash) {
           data: { notificationId: created.id },
           // The relay turns this into a BullMQ delay: routing (and so the
           // preference check) happens at send time, not request time.
-          scheduledAt: input.scheduledAt ?? null,
+          scheduledAt: routeAt,
         },
         PRIORITY_RANK[input.priority],
       );
       return created;
     });
   } catch (err) {
+    if (digest.role === 'leader') await releaseDigest(digestRef);
     // 23505 = unique_violation on (tenant_id, idempotency_key).
     // Another request with this key already committed (Redis didn't know).
     // The database is the source of truth: return the existing notification.
     if (err.code === '23505' && err.constraint === 'notifications_tenant_idempotency_key') {
       const existing = await findNotificationByIdempotencyKey(tenantId, idempotencyKey);
       assertSameRequest(existing.request_hash, requestHash);
-      return { response: acceptedResponse(existing.id), replayed: true };
+      return { response: acceptedResponse(existing), replayed: true };
     }
     throw err;
   }
@@ -119,7 +159,8 @@ async function createOnce(tenantId, input, idempotencyKey, requestHash) {
   // published, even if this process dies right here (this fault point).
   maybeCrash('after_db_commit');
 
-  return { response: acceptedResponse(notification.id), replayed: false };
+  if (isMember) digestedTotal.inc();
+  return { response: acceptedResponse(notification), replayed: false };
 }
 
 export async function getNotification(tenantId, id) {
@@ -136,6 +177,9 @@ export async function getNotification(tenantId, id) {
     userId: n.user_external_id,
     scheduledAt: n.scheduled_at,
     createdAt: n.created_at,
+    // Digest: a member points at its leader; a routed leader has the count.
+    digestedInto: n.digest_parent_id,
+    digestCount: n.digest?.count ?? null,
     deliveries: n.deliveries,
   };
 }

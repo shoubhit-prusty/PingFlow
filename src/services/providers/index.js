@@ -1,6 +1,10 @@
-// One provider per channel. Every provider has the same shape:
-//   { name, channel, send({ to, subject, body, messageId, signal }), getMode, setMode, resetMode }
+// Providers per channel. Every provider has the same shape:
+//   { key, name, channel, send({ to, subject, body, messageId, signal }), getMode, setMode, resetMode }
 // so the delivery worker never needs to know which channel it's handling.
+//
+// Each channel has a CHAIN: the first provider is the primary, the rest are
+// fallbacks used while the primary's circuit breaker is open. Email has a
+// backup (in real life: SES primary, SendGrid backup).
 
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createMockProvider, recordSent } from './mock.js';
@@ -15,6 +19,24 @@ const email = createMockProvider({
   // a receiver recognise a resend after a crash.
   deliver: ({ to, subject, body, messageId }) =>
     sendEmail({ to, subject, html: body, messageId: `<${messageId}@pingflow.local>` }),
+});
+
+// Backup email provider. Also MailHog locally, but marked so you can see in
+// MailHog which provider delivered an email. Same Message-ID as the primary
+// would use, so a receiver can still spot a duplicate across providers.
+const emailBackup = createMockProvider({
+  channel: 'email',
+  key: 'email_backup',
+  name: 'mock-email-backup',
+  deliver: ({ to, subject, body, messageId }) =>
+    sendEmail({
+      to,
+      subject,
+      html: body,
+      messageId: `<${messageId}@pingflow.local>`,
+      from: 'PingFlow (backup provider) <no-reply@pingflow.local>',
+      headers: { 'X-PingFlow-Provider': 'backup' },
+    }),
 });
 
 const sms = createMockProvider({
@@ -53,11 +75,21 @@ const inApp = createMockProvider({
   },
 });
 
-export const providers = { email, sms, push, in_app: inApp };
+// Every provider by its key (used by the admin chaos switch).
+export const providers = { email, email_backup: emailBackup, sms, push, in_app: inApp };
 
-export function getProvider(channel) {
-  const provider = providers[channel];
-  if (!provider) throw new Error(`No provider for channel "${channel}"`);
+// Primary first, then fallbacks.
+const chains = { email: [email, emailBackup], sms: [sms], push: [push], in_app: [inApp] };
+
+export function getProviderChain(channel) {
+  const chain = chains[channel];
+  if (!chain) throw new Error(`No provider for channel "${channel}"`);
+  return chain;
+}
+
+export function getProvider(key) {
+  const provider = providers[key];
+  if (!provider) throw new Error(`No provider "${key}"`);
   return provider;
 }
 

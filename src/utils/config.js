@@ -16,7 +16,10 @@ const schema = z.object({
   LOG_LEVEL: z.enum(['silent', 'fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   DATABASE_URL: z.string().url(),
   REDIS_URL: z.string().url(),
-  SMTP_HOST: z.string().default('localhost'),
+  // An IP, not 'localhost': Nodemailer resolves hostnames with real DNS
+  // queries first, and a slow network DNS server made the first send of a
+  // process take seconds (see PROBLEMS.md).
+  SMTP_HOST: z.string().default('127.0.0.1'),
   SMTP_PORT: z.coerce.number().int().positive().default(1025),
   SMTP_FROM: z.string().default('PingFlow <no-reply@pingflow.local>'),
   // Namespaces queue keys in Redis, so tests ('pingflow-test') never share
@@ -70,6 +73,24 @@ const schema = z.object({
   // will reconnect and catch up from the inbox table.
   WS_MAX_BUFFERED_BYTES: z.coerce.number().int().positive().default(1024 * 1024),
   WS_REPLAY_LIMIT: z.coerce.number().int().positive().default(500),
+
+  // Circuit breaker per provider: open after N consecutive failures, try one
+  // request again after the cooldown.
+  CB_FAILURE_THRESHOLD: z.coerce.number().int().positive().default(5),
+  CB_RESET_TIMEOUT_MS: z.coerce.number().int().positive().default(30000),
+
+  // Per-tenant token bucket (defaults; tenants can override in the DB).
+  RATE_LIMIT_RPS: z.coerce.number().positive().default(20),
+  RATE_LIMIT_BURST: z.coerce.number().int().positive().default(40),
+
+  // Longest digest window a request may ask for.
+  DIGEST_MAX_WINDOW_SEC: z.coerce.number().int().positive().default(3600),
+
+  // Background processes serve Prometheus metrics on this port (0 = off).
+  WORKER_METRICS_PORT: z.coerce.number().int().min(0).default(9101),
+  // On shutdown, report unhealthy for this long BEFORE closing, so a load
+  // balancer stops sending traffic first. 0 in dev; ~5000 behind a real LB.
+  SHUTDOWN_DRAIN_MS: z.coerce.number().int().min(0).default(0),
 
   // Enables /admin/* routes when set. Never enabled in production.
   ADMIN_TOKEN: z.string().min(16).optional(),

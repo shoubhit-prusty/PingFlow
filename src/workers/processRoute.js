@@ -1,12 +1,14 @@
 import {
   findNotificationForRouting,
   insertDeliveries,
+  buildDigest,
   refreshNotificationStatus,
   setNotificationStatus,
 } from '../db/notifications.js';
 import { findDisabledChannels } from '../db/users.js';
 import { getQueue, queueName, laneFor, DEAD_LETTER_QUEUE } from '../queue/queues.js';
 import { quietHoursDelayMs } from '../utils/quietHours.js';
+import { deliveriesTotal } from '../utils/metrics.js';
 import { logger } from '../utils/logger.js';
 
 const CONTACT = { email: 'email', sms: 'phone', push: 'push_token', in_app: 'user_id' };
@@ -40,6 +42,12 @@ export async function routeNotification(notificationId, { attempt = 1, maxAttemp
     if (!['pending', 'processing'].includes(n.status)) {
       log.info({ status: n.status }, 'Notification already final, skipping route job');
       return { outcome: 'skipped' };
+    }
+
+    // Digest leader: its window has closed; fold in everyone who joined.
+    if (n.digest_window_sec) {
+      const digest = await buildDigest(n.id, n.data);
+      log.info({ digestCount: digest.count }, 'Digest closed');
     }
 
     const now = new Date();
@@ -84,6 +92,9 @@ export async function routeNotification(notificationId, { attempt = 1, maxAttemp
       );
     }
 
+    for (const p of plans.filter((x) => x.status === 'skipped')) {
+      deliveriesTotal.inc({ channel: p.channel, provider: 'none', status: 'skipped' });
+    }
     await refreshNotificationStatus(n.id); // all skipped -> 'cancelled'
     log.info(
       {
