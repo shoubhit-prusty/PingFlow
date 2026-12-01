@@ -104,7 +104,7 @@ sequenceDiagram
     App->>API: POST /v1/notifications (X-API-Key, Idempotency-Key)
     API->>R: token bucket (Lua): allowed?
     API->>R: idempotency key seen? (SET NX)
-    API->>PG: BEGIN; upsert user; insert notification; insert outbox row; COMMIT
+    API->>PG: one transaction: upsert user, insert notification, insert outbox row
     API-->>App: 202 Accepted {id, status: pending}
     Note over API,PG: From here on, a crash loses nothing:<br/>the outbox row is durable.
 
