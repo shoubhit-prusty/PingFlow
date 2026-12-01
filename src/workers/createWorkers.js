@@ -31,11 +31,16 @@ function workerOptions(concurrency) {
 // One BullMQ Worker per lane. Each has its OWN concurrency slots: when the
 // bulk lane is busy with 5,000 jobs, the critical lane's workers are idle and
 // pick up an OTP immediately. That reserved capacity is the point of lanes.
-// (With PRIORITY_LANES=false everything sits in the default lane, and the
-// other lanes' workers simply have nothing to do.)
+//
+// With PRIORITY_LANES=false everything goes to the default lane, so only the
+// default-lane workers are started. Every BullMQ worker holds two Redis
+// connections, and free Redis plans allow only a few dozen: 15 lane workers
+// would use 30 on their own. (Switching lanes off with jobs still waiting in
+// the critical/bulk queues would strand them; drain first.)
+const activeLanes = () => (config.PRIORITY_LANES ? LANES : ['default']);
 
 export function createRouteWorkers({ concurrency = config.WORKER_CONCURRENCY } = {}) {
-  return LANES.map(
+  return activeLanes().map(
     (lane) =>
       new Worker(
         queueName(ROUTE_STAGE, lane),
@@ -50,7 +55,7 @@ export function createDeliveryWorkers({
   concurrency = config.WORKER_CONCURRENCY,
 } = {}) {
   return channels.flatMap((channel) =>
-    LANES.map(
+    activeLanes().map(
       (lane) =>
         new Worker(
           queueName(channel, lane),

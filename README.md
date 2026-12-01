@@ -203,6 +203,10 @@ cp .env.production.example .env    # set DOMAIN and three secrets
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
+**Free option:** Render (app + Redis) + Supabase (Postgres) + cron-job.org
+(keep-alive), using `render.yaml`. Everything runs in one process with lanes off
+to fit free-plan limits. Guide: [DEPLOY-FREE.md](DEPLOY-FREE.md).
+
 ## How to test
 
 | What | Command |

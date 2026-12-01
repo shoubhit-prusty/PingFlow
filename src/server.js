@@ -4,16 +4,29 @@ import { logger } from './utils/logger.js';
 import { pool } from './db/pool.js';
 import { redis } from './cache/redis.js';
 import { closeQueues } from './queue/queues.js';
-import { createDeliveryWorkers, closeWorkers } from './workers/createWorkers.js';
+import {
+  createDeliveryWorkers,
+  createRouteWorkers,
+  closeWorkers,
+} from './workers/createWorkers.js';
+import { startRelay } from './workers/outboxRelay.js';
 import { markShuttingDown } from './api/health.js';
 
 const app = buildApp();
 
-// Optional: process in-app deliveries inside this API process (small
-// deployments, and the multi-instance demo). Normally the worker does it.
-const embeddedWorkers = config.EMBED_INAPP_WORKER
-  ? createDeliveryWorkers({ channels: ['in_app'] })
-  : [];
+// Optional background work inside this API process. Normally the separate
+// worker process (npm run workers) does it.
+//   EMBED_ALL_WORKERS   relay + router + every delivery worker: for hosts
+//                       without background workers (free PaaS plans)
+//   EMBED_INAPP_WORKER  in-app deliveries only (multi-instance demo)
+let stopRelay = async () => {};
+let embeddedWorkers = [];
+if (config.EMBED_ALL_WORKERS) {
+  stopRelay = startRelay();
+  embeddedWorkers = [...createRouteWorkers(), ...createDeliveryWorkers()];
+} else if (config.EMBED_INAPP_WORKER) {
+  embeddedWorkers = createDeliveryWorkers({ channels: ['in_app'] });
+}
 
 // Graceful shutdown on SIGTERM (what Docker / Kubernetes send) or Ctrl+C:
 //   1. /health starts answering 503, and we wait SHUTDOWN_DRAIN_MS so the
@@ -44,6 +57,7 @@ async function shutdown(signal) {
       await new Promise((r) => setTimeout(r, config.SHUTDOWN_DRAIN_MS));
     }
     await app.close();
+    await stopRelay();
     await closeWorkers(embeddedWorkers);
     await closeQueues();
     await pool.end();
@@ -62,8 +76,12 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 try {
   await app.listen({ host: config.HOST, port: config.PORT });
   logger.info(
-    { realtimePubSub: config.REALTIME_PUBSUB, embeddedInAppWorker: config.EMBED_INAPP_WORKER },
-    'Realtime settings',
+    {
+      realtimePubSub: config.REALTIME_PUBSUB,
+      embeddedWorkers: embeddedWorkers.map((w) => w.name),
+      embeddedRelay: config.EMBED_ALL_WORKERS,
+    },
+    'Background work settings',
   );
 } catch (err) {
   logger.error({ err }, 'Failed to start server');

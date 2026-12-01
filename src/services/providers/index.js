@@ -13,12 +13,26 @@ import { insertInboxItem } from '../../db/inbox.js';
 import { publishToUser } from '../../realtime/hub.js';
 import { config } from '../../utils/config.js';
 
+// Where a "sent" email goes: SMTP (MailHog) normally; with EMAIL_TRANSPORT=store
+// (hosts without an SMTP server, e.g. a free PaaS) it's kept in Redis like SMS.
+function deliverEmail(provider, mail) {
+  if (config.EMAIL_TRANSPORT === 'store') {
+    return recordSent('email', {
+      provider,
+      to: mail.to,
+      subject: mail.subject,
+      messageId: mail.messageId,
+    });
+  }
+  return sendEmail(mail);
+}
+
 const email = createMockProvider({
   channel: 'email',
   // Healthy path: real SMTP to MailHog. A stable Message-ID per delivery lets
   // a receiver recognise a resend after a crash.
   deliver: ({ to, subject, body, messageId }) =>
-    sendEmail({ to, subject, html: body, messageId: `<${messageId}@pingflow.local>` }),
+    deliverEmail('primary', { to, subject, html: body, messageId: `<${messageId}@pingflow.local>` }),
 });
 
 // Backup email provider. Also MailHog locally, but marked so you can see in
@@ -29,7 +43,7 @@ const emailBackup = createMockProvider({
   key: 'email_backup',
   name: 'mock-email-backup',
   deliver: ({ to, subject, body, messageId }) =>
-    sendEmail({
+    deliverEmail('backup', {
       to,
       subject,
       html: body,

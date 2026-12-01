@@ -1,0 +1,59 @@
+# Render Blueprint: free deployment of PingFlow (see DEPLOY-FREE.md).
+#
+# - web service "pingflow": API + WebSockets + all background work in one
+#   process (Render's free plan has no background workers)
+# - key value "pingflow-redis": Redis for queues, idempotency, rate limits, Pub/Sub
+# - PostgreSQL comes from Supabase (free, always on): set DATABASE_URL yourself
+
+services:
+  - type: web
+    name: pingflow
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci --omit=dev
+    # Migrations run on every start; the advisory lock keeps them safe.
+    startCommand: node src/db/migrate.js && node src/server.js
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false # paste the Supabase session pooler URL in the dashboard
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: pingflow-redis
+          property: connectionString
+      - key: REALTIME_TOKEN_SECRET
+        generateValue: true
+      # Free-plan mode: everything in one process, default lane only (free
+      # Redis allows few connections), mock emails kept in Redis (no SMTP).
+      - key: EMBED_ALL_WORKERS
+        value: "true"
+      - key: PRIORITY_LANES
+        value: "false"
+      - key: EMAIL_TRANSPORT
+        value: store
+      - key: WORKER_METRICS_PORT
+        value: "0"
+      - key: DEMO_PAGE
+        value: "true"
+      - key: LOG_FORMAT
+        value: json
+      - key: LOG_LEVEL
+        value: info
+      - key: PG_POOL_MAX
+        value: "5"
+
+  - type: keyvalue
+    name: pingflow-redis
+    plan: free
+    region: singapore
+    # BullMQ must never have its keys evicted.
+    maxmemoryPolicy: noeviction
+    # Only reachable from your Render services, not from the internet.
+    ipAllowList: []

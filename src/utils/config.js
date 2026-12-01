@@ -64,6 +64,15 @@ const schema = z.object({
     .enum(['true', 'false'])
     .default('true')
     .transform((v) => v === 'true'),
+  // Run ALL background work (outbox relay, router, delivery workers) inside
+  // the API process. For hosts without background workers (free PaaS plans).
+  EMBED_ALL_WORKERS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  // How the mock email providers "send": 'smtp' (MailHog) or 'store' (kept in
+  // a Redis list like SMS/push; for hosts with no SMTP server).
+  EMAIL_TRANSPORT: z.enum(['smtp', 'store']).default('smtp'),
   // Run the in-app delivery worker inside the API process (small deployments
   // and the multi-instance demo). Normally the worker process does it.
   EMBED_INAPP_WORKER: z
