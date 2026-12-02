@@ -7,6 +7,11 @@ Built with Node.js, Fastify, PostgreSQL (raw SQL), Redis, BullMQ and WebSockets.
 Providers are mocks that can be told to fail, so every failure path can be
 tested on a laptop.
 
+**Live demo:** https://pingflow-j4ha.onrender.com/health ·
+[real-time test page](https://pingflow-j4ha.onrender.com/realtime-test)
+(free-tier deployment on Render + Supabase, running in single-process mode;
+see [DEPLOY-FREE.md](DEPLOY-FREE.md)). The API needs a tenant key to send.
+
 ---
 
 ## The problem
