@@ -103,6 +103,13 @@ const schema = z.object({
   // balancer stops sending traffic first. 0 in dev; ~5000 behind a real LB.
   SHUTDOWN_DRAIN_MS: z.coerce.number().int().min(0).default(0),
 
+  // Serve GET /metrics. Turn off where nothing in front of the API can block it
+  // from the public (e.g. a PaaS without a reverse proxy): it reveals internals.
+  METRICS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+
   // Serve the /realtime-test demo page even in production (a public demo
   // deployment). The admin chaos switch stays off in production regardless.
   DEMO_PAGE: z

@@ -73,9 +73,11 @@ export function buildApp() {
 
   // Prometheus scrape endpoint. In production keep it off the public
   // internet (internal network / separate port); it reveals queue sizes.
-  app.get('/metrics', async (request, reply) =>
-    reply.type(register.contentType).send(await register.metrics()),
-  );
+  if (config.METRICS_ENABLED) {
+    app.get('/metrics', async (request, reply) =>
+      reply.type(register.contentType).send(await register.metrics()),
+    );
+  }
 
   // Everything under /v1 requires an API key, then passes the tenant's rate
   // limit. Hooks run in the order added. Fastify plugins are encapsulated, so

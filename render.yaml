@@ -40,6 +40,9 @@ services:
         value: store
       - key: WORKER_METRICS_PORT
         value: "0"
+      # No reverse proxy on Render to hide /metrics from the public: turn it off.
+      - key: METRICS_ENABLED
+        value: "false"
       - key: DEMO_PAGE
         value: "true"
       - key: LOG_FORMAT
